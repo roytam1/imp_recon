@@ -77,11 +77,11 @@ is:
 
 | Offset | Size | Field |
 |-------:|-----:|-------|
-| 0 | 4 | `esize` — uncompressed file size |
-| 4 | 2 | `namelen` — stored file name length |
-| 6 | 2 | `ver` — file/OS version word (typically `0x205A`) |
-| 8 | 2 | `entcrc` — CRC16 of local header + name |
-| 10 | 1 | `flags` — `1` directory, `2` E8 short, `4` E8 long |
+| 0 | 4 | `esize` - uncompressed file size |
+| 4 | 2 | `namelen` - stored file name length |
+| 6 | 2 | `ver` - file/OS version word (typically `0x205A`) |
+| 8 | 2 | `entcrc` - CRC16 of local header + name |
+| 10 | 1 | `flags` - `1` directory, `2` E8 short, `4` E8 long |
 | 11 | `namelen` | File name bytes (no NUL) |
 | ... | `esize` | File data (possibly E8-filtered) |
 | ... | 4 | File CRC-32 (little-endian) |
@@ -102,7 +102,7 @@ block bytes:
 | 20 | `csize`: total block size in bytes, including the header bytes and payload |
 | 5 | Method-specific extra bits (methods 1 and 3 only) |
 
-For methods 1 and 3 the extra 5 bits are `level` (2 bits, 0–2) followed by an
+For methods 1 and 3 the extra 5 bits are `level` (2 bits, 0-2) followed by an
 `overlap` index (3 bits). On the first block of a unit the decoder skips these
 bits; on later blocks they select how much history from the previous block is
 made available to the LZ decoder:
@@ -120,16 +120,16 @@ Payload start bit positions:
 `csize` covers the 6-byte header/payload prefix through the end of the compressed
 payload. The next block starts at `block_start + csize`.
 
-## 5. Method 0 — Store
+## 5. Method 0 - Store
 
 The block payload is simply `bsize` uncompressed bytes. No compression metadata
 is present.
 
-## 6. Methods 1 and 3 — LZ77
+## 6. Methods 1 and 3 - LZ77
 
 The bitstream begins with:
 
-- 2 bits: `num_dist_trees` (1–3; 0 is invalid; >2 enables a split tree for
+- 2 bits: `num_dist_trees` (1-3; 0 is invalid; >2 enables a split tree for
   length-3 matches)
 - 6 bits: `numtrees` (0 selects the fixed Huffman tables; otherwise the number
   of dynamic literal/length + distance tree sets)
@@ -145,19 +145,19 @@ When `numtrees != 0`, each tree set contains code lengths for:
 
 The code-length-code lengths themselves are encoded with a 21-entry header in
 5-bit slots. Values 0/1 encode runs of skipped zero lengths (shortening the
-header); values 2–17 encode code length `value - 1`. The following code-length
-stream uses symbols 0–16 as delta lengths (mod 17), 17/18 as zero runs, and
+header); values 2-17 encode code length `value - 1`. The following code-length
+stream uses symbols 0-16 as delta lengths (mod 17), 17/18 as zero runs, and
 19/20 as delta-zero/repeat runs.
 
 When `numtrees == 0`, fixed lengths are used:
 
-- Literal/length: 0–243 length 8; 244–255 and 257–260 length 9;
-  256 length 0 (not transmitted for fixed single-tree blocks); 261–265
-  length 10; 266–287 length 11.
-- Distance tree 0 (block size <= 8192): codes 0–3 length 4, 4–27 length 5,
-  remaining codes unused. For block size > 8192: codes 0–21 length 5,
-  22–41 length 6.
-- Distance tree 1 (length-2 matches): codes 0–1 length 3, codes 2–13 length 4.
+- Literal/length: 0-243 length 8; 244-255 and 257-260 length 9;
+  256 length 0 (not transmitted for fixed single-tree blocks); 261-265
+  length 10; 266-287 length 11.
+- Distance tree 0 (block size <= 8192): codes 0-3 length 4, 4-27 length 5,
+  remaining codes unused. For block size > 8192: codes 0-21 length 5,
+  22-41 length 6.
+- Distance tree 1 (length-2 matches): codes 0-1 length 3, codes 2-13 length 4.
 
 ### Token Stream
 
@@ -196,7 +196,7 @@ a file are left unchanged.
 Method 3 is the same compressed stream as method 1 plus placement of `MMCODE`
 markers and the multimedia delta filter.
 
-## 7. Method 2 — BWT
+## 7. Method 2 - BWT
 
 The bitstream begins with:
 
@@ -247,30 +247,30 @@ Each directory entry is 38 bytes followed by variable data:
 
 | Offset | Size | Field |
 |-------:|-----:|-------|
-| 0  | 2 | `ver` — low 12 bits version (max `0x10A`), high nibble OS (`0` DOS, `1` Win16, `2` Win32) |
+| 0  | 2 | `ver` - low 12 bits version (max `0x10A`), high nibble OS (`0` DOS, `1` Win16, `2` Win32) |
 | 2  | 2 | `disk` |
-| 4  | 4 | `fpos` — offset of the solid unit's `IMPLH\0` tag |
-| 8  | 2 | `attrib` — DOS attributes |
-| 10 | 1 | `commlen` — file comment length (0..78) |
-| 11 | 1 | `flags` — `1` directory, `2` E8 short, `4` E8 long |
-| 12 | 4 | `unitpos` — offset within the expanded solid unit |
-| 16 | 4 | `esize` — uncompressed file size |
-| 20 | 4 | `crc` — CRC-32 of original file data |
-| 24 | 2 | `extra` — extra field length |
-| 26 | 2 | `namelen` — stored name length |
-| 28 | 2 | `ctime` — DOS creation time |
-| 30 | 2 | `cdate` — DOS creation date |
-| 32 | 2 | `mtime` — DOS modification time |
-| 34 | 2 | `mdate` — DOS modification date |
-| 36 | 2 | `entcrc` — CRC16 of the whole entry with this field zeroed |
+| 4  | 4 | `fpos` - offset of the solid unit's `IMPLH\0` tag |
+| 8  | 2 | `attrib` - DOS attributes |
+| 10 | 1 | `commlen` - file comment length (0..78) |
+| 11 | 1 | `flags` - `1` directory, `2` E8 short, `4` E8 long |
+| 12 | 4 | `unitpos` - offset within the expanded solid unit |
+| 16 | 4 | `esize` - uncompressed file size |
+| 20 | 4 | `crc` - CRC-32 of original file data |
+| 24 | 2 | `extra` - extra field length |
+| 26 | 2 | `namelen` - stored name length |
+| 28 | 2 | `ctime` - DOS creation time |
+| 30 | 2 | `cdate` - DOS creation date |
+| 32 | 2 | `mtime` - DOS modification time |
+| 34 | 2 | `mdate` - DOS modification date |
+| 36 | 2 | `entcrc` - CRC16 of the whole entry with this field zeroed |
 | 38 | `namelen` | File name bytes |
 | ... | `commlen` | File comment bytes |
 | ... | `extra` | Extra field bytes |
 
 DOS date/time words use the standard FAT layout:
 
-- Date: bits 9–15 year − 1980, bits 5–8 month, bits 0–4 day
-- Time: bits 11–15 hour, bits 5–10 minute, bits 0–4 second / 2
+- Date: bits 9-15 year - 1980, bits 5-8 month, bits 0-4 day
+- Time: bits 11-15 hour, bits 5-10 minute, bits 0-4 second / 2
 
 Directory entries with flag bit 1 are directory markers; they have no data
 record in a unit.
@@ -287,8 +287,8 @@ The recovery record layout is:
 |-------:|-----:|-------|
 | 0 | 6 | Signature `"IMPEC\0"` |
 | 6 | 2 | Reserved (0) |
-| 8 | 4 | `groupSectors` — sectors per parity group |
-| 12 | 4 | `numSectors` — number of 512-byte archive sectors |
+| 8 | 4 | `groupSectors` - sectors per parity group |
+| 12 | 4 | `numSectors` - number of 512-byte archive sectors |
 | 16 | `groupSectors * 512` | XOR parity block |
 | ... | `numSectors * 2` | CRC16 per archive sector |
 

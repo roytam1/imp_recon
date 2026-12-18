@@ -6,11 +6,11 @@ both GCC/MinGW and Microsoft Visual C++ 6.
 
 ## Files
 
-- `imp.c` — complete archiver implementation
-- `Makefile` — MinGW/GCC build
-- `build_msvc6.bat` — MSVC 6 build helper
-- `FORMAT.md` — description of the IMP archive and compression formats
-- `orig/` — original binaries, disassembly, decompiled source, and `unimp` extractor source
+- `imp.c` - complete archiver implementation
+- `Makefile` - MinGW/GCC build
+- `build_msvc6.bat` - MSVC 6 build helper
+- `FORMAT.md` - description of the IMP archive and compression formats
+- `orig/` - original binaries, disassembly, decompiled source, and `unimp` extractor source
 
 ## Building
 
