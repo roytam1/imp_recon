@@ -277,12 +277,46 @@ record in a unit.
 
 ## 10. Error-Recovery Area
 
-When `ecoffset` is nonzero, appended recovery data starts at that offset. In the
-original IMP format this area begins with an `"IMPEC\0"` signature followed by
-sector parity/CRC recovery information. This reconstruction preserves/removes
-existing recovery areas and can append a placeholder recovery record for the
-`r`/`-e` commands, but does not implement the original parity encoding or
-damaged-sector repair algorithm.
+When `ecoffset` is nonzero, error-recovery data follows the archive data area
+at `archive_base + ecoffset`. The field stores the original archive length (the
+length before recovery data was appended).
+
+The recovery record layout is:
+
+| Offset | Size | Field |
+|-------:|-----:|-------|
+| 0 | 6 | Signature `"IMPEC\0"` |
+| 6 | 2 | Reserved (0) |
+| 8 | 4 | `groupSectors` — sectors per parity group |
+| 12 | 4 | `numSectors` — number of 512-byte archive sectors |
+| 16 | `groupSectors * 512` | XOR parity block |
+| ... | `numSectors * 2` | CRC16 per archive sector |
+
+The parity block size (`blockSize = groupSectors * 512`) is chosen from the old
+archive size: for sizes below about 60 KB a 512-byte block is used; larger
+archives select powers of two from 2048 up to 65536 based on `oldSize / 80`,
+always rounded to an integer number of 512-byte sectors.
+
+Parity is computed over the archive base bytes (with the archive header already
+updated to include `ecoffset` and the new total length):
+
+```text
+parity[i % blockSize] ^= archiveByte[i]
+```
+
+Each sector is the 512-byte range `[s*512, min((s+1)*512, oldLength))`; its
+stored CRC16 is the low 16 bits of the standard CRC-32 over the actual bytes in
+that sector.
+
+Repair verifies every sector against its stored CRC16. A damaged sector in a
+residue class `sector % groupSectors` can be reconstructed by XORing the parity
+bytes with all other good sectors in the same residue class. Sectors in the
+same residue class can only be repaired if at most one of them is damaged.
+Repair writes the corrected archive to `recover.<extension>` by default.
+
+This reconstruction implements adding, removing, validating, and repairing this
+recovery data, including recovery when the 42-byte archive header itself is
+damaged.
 
 ## 11. ZIP Support
 

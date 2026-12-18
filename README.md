@@ -124,21 +124,20 @@ including:
 - Method 0 (store), method 1 (LZ77), method 2 (BWT), and method 3 (LZ77 with
   multimedia marker support)
 - Solid units, multiple blocks per unit, and multiple units per archive
-- E8 executable filtering detection/decoding
+- E8 executable filter detection, encoding, and decoding
 - Archive and per-file comments
 - CRC verification and damaged-archive error handling
+- Error recovery data: adding, removing, parity checks, and damaged-sector/header repair
 - ZIP extraction (store and deflate compression methods)
 
 Limitations of this reconstruction:
 
 - Creating multi-volume archives and joining volumes are not implemented.
 - Blowfish/encrypted archives are recognized but cipher operations are not implemented.
-- Error-recovery data (`r`/`-e`) is supported as a placeholder record so that
-  adding/removing recovery data and normal archive operations work, but the
-  original Reed-Solomon parity encoding and damaged-sector repair are not
-  implemented.
-- The compressor uses valid, interoperable encoders (LZ77 fixed-Huffman and a
-  simple BWT/MTF/Huffman encoder), so output is not guaranteed to be
+- Compression is performed with valid interoperable encoders (LZ77 fixed-Huffman
+  and a simple BWT/MTF/Huffman encoder), so output is not guaranteed to be
   byte-for-byte identical to the original compressor.
+- The progress display (`-g` is accepted, but progress output is not drawn) is
+  simplified.
 
 See `FORMAT.md` for the archive layout and bitstream formats.

@@ -321,10 +321,12 @@ static int bw_put_byte(BitWriter *bw, u8 v)
 
 static void bw_align(BitWriter *bw)
 {
-    while (bw->bitpos & 7) {
-        if (!bw_ensure(bw, bw->bitpos + 8)) return;
-        bw->buf[bw->bitpos >> 3] &= (u8)~((1u << (bw->bitpos & 7)) - 1u);
-        bw->bitpos++;
+    if (bw->bitpos & 7) {
+        size_t p = bw->bitpos >> 3;
+        if (bw_ensure(bw, bw->bitpos + 8)) {
+            bw->buf[p] &= (u8)((1u << (bw->bitpos & 7)) - 1u);
+            bw->bitpos = (bw->bitpos + 7) & ~(size_t)7;
+        }
     }
 }
 
@@ -2355,6 +2357,7 @@ typedef struct {
     int yes_readonly;
     int no_query;          /* default? */
     int query;             /* -q */
+    int query_none;        /* nOne answer to query */
     int recurse;           /* -r */
     int recurse_wild_only; /* -rw */
     int no_progress;       /* -g */
@@ -2375,6 +2378,8 @@ typedef struct {
     u32 date_from;         /* packed FAT date<<16|time lower bound */
     u32 date_to;           /* upper bound exclusive */
     int date_from_set, date_to_set;
+    u32 attr_include;
+    u32 attr_exclude;
     int archive_ts;        /* -ts */
     int delete_after;      /* -d */
     int new_only;          /* -n */
@@ -2508,6 +2513,8 @@ static int add_source_file(SrcList *list, const char *path, Options *o,
     const char *bp;
     if (!get_file_info(path, &fi)) return 0;
     if (fi.attrib & 0x10) return 0; /* directory */
+    if ((fi.attrib & (o->attr_exclude | 0x18u)) != 0) return 0;
+    if ((fi.attrib & o->attr_include) != (u16)o->attr_include) return 0;
     /* date filter */
     {
         u32 d = ((u32)fi.mdate << 16) | fi.mtime;
@@ -2526,7 +2533,9 @@ static int add_source_file(SrcList *list, const char *path, Options *o,
 #ifdef _WIN32
         char full[MAX_PATH_LEN];
         if (GetFullPathNameA(stored, MAX_PATH_LEN, full, NULL)) {
-            strncpy(stored, full, MAX_PATH_LEN - 1);
+            char *fp = full;
+            if (fp[0] == '\\' && fp[1] == '\\') fp++;
+            strncpy(stored, fp, MAX_PATH_LEN - 1);
             stored[MAX_PATH_LEN - 1] = 0;
             normalize_slashes(stored);
         }
@@ -2729,6 +2738,53 @@ static void init_de_from_fi(DirEntry *de, const char *name, const FileInfo *fi)
     de->flags = 0;
 }
 
+static void e8_encode_short(u8 *data, u32 n)
+{
+    u32 i = 0;
+    u32 end = (n >= 2) ? n - 2 : 0;
+    while (i < end) {
+        u8 c = data[i++];
+        if (c == 0xE8) {
+            u32 u = (u32)data[i] | ((u32)data[i + 1] << 8);
+            u = (u16)(u + (u16)i);
+            data[i] = (u8)(u & 0xFF);
+            data[i + 1] = (u8)((u >> 8) & 0xFF);
+            i += 2;
+        }
+    }
+}
+
+static void e8_encode_long(u8 *data, u32 n)
+{
+    u32 i = 0;
+    u32 end = (n >= 4) ? n - 4 : 0;
+    while (i < end) {
+        u8 c = data[i++];
+        if (c == 0xE8) {
+            u32 j = i;
+            u32 oldv = rd32(data + i);
+            u32 nv = oldv + j;
+            if (nv >= n) {
+                if (oldv < n) nv = n - 1 - nv;
+                else nv = oldv;
+            }
+            wr32(data + i, nv);
+            i += 4;
+        }
+    }
+}
+
+static u8 detect_e8_filter(const u8 *data, u32 n)
+{
+    if (n >= 32 && data[0] == 0x4D && data[1] == 0x5A) {
+        u32 pe = rd16(data + 60);
+        if (pe + 2 <= n && rd16(data + pe) == 0x4550u)
+            return DFLAG_E8LONG;
+        return DFLAG_E8SHORT;
+    }
+    return 0;
+}
+
 /* build complete archive file into out */
 static int build_archive(OutList *list, Options *o, const char *archcomment,
                          int archcomment_len, Buf *out)
@@ -2745,9 +2801,9 @@ static int build_archive(OutList *list, Options *o, const char *archcomment,
     out->len = IMP_HEADER_SIZE;
     memset(out->data, 0, out->len);
 
-    unit_size = o->unit_set ? o->unit_size : (512u * 1024u);
-    if (!unit_size) unit_size = 512u * 1024u;
-    block_limit = o->block_set ? o->block_size : (512u * 1024u);
+    unit_size = o->unit_set ? o->unit_size : (4u * 1024u * 1024u);
+    if (!unit_size) unit_size = 4u * 1024u * 1024u;
+    block_limit = o->block_set ? o->block_size : 1024000u;
     if (block_limit < 1024) block_limit = 1024;
     if (block_limit > 1040000u) block_limit = 1040000u;
 
@@ -2787,6 +2843,9 @@ static int build_archive(OutList *list, Options *o, const char *archcomment,
                 u16 lcrc;
                 u32 namelen;
                 u32 crc;
+                u8 *payload;
+                u8 *encoded = NULL;
+                u8 e8flag;
                 if (de->flags & DFLAG_DIR) continue;
                 unit_start = (u32)unit.len;
                 de->fpos = (u32)(unit_tag_off);
@@ -2799,6 +2858,22 @@ static int build_archive(OutList *list, Options *o, const char *archcomment,
                 de->esize = list->items[j].data_len;
                 crc = crc32_buf(list->items[j].data, list->items[j].data_len);
                 de->crc = crc;
+                payload = list->items[j].data;
+                e8flag = detect_e8_filter(list->items[j].data,
+                                          list->items[j].data_len);
+                if (e8flag) {
+                    de->flags |= e8flag;
+                    encoded = (u8 *)malloc(list->items[j].data_len ?
+                                           list->items[j].data_len : 1);
+                    if (!encoded) { buf_free(&unit); return 0; }
+                    memcpy(encoded, list->items[j].data,
+                           list->items[j].data_len);
+                    if (e8flag == DFLAG_E8SHORT)
+                        e8_encode_short(encoded, list->items[j].data_len);
+                    else
+                        e8_encode_long(encoded, list->items[j].data_len);
+                    payload = encoded;
+                }
                 memset(tmp, 0, sizeof(tmp));
                 wr32(tmp, de->esize);
                 wr16(tmp + 4, de->namelen);
@@ -2810,9 +2885,10 @@ static int build_archive(OutList *list, Options *o, const char *archcomment,
                 lcrc = (u16)~crc;
                 wr16(tmp + 8, lcrc);
                 memcpy(lh, tmp, LOCAL_HEADER_SIZE);
-                if (!buf_append(&unit, lh, LOCAL_HEADER_SIZE)) { buf_free(&unit); return 0; }
-                if (!buf_append(&unit, de->name, namelen)) { buf_free(&unit); return 0; }
-                if (!buf_append(&unit, list->items[j].data, list->items[j].data_len)) { buf_free(&unit); return 0; }
+                if (!buf_append(&unit, lh, LOCAL_HEADER_SIZE)) { if (encoded) free(encoded); buf_free(&unit); return 0; }
+                if (!buf_append(&unit, de->name, namelen)) { if (encoded) free(encoded); buf_free(&unit); return 0; }
+                if (!buf_append(&unit, payload, list->items[j].data_len)) { if (encoded) free(encoded); buf_free(&unit); return 0; }
+                if (encoded) free(encoded);
                 wr32(crcbuf, de->crc);
                 if (!buf_append(&unit, crcbuf, 4)) { buf_free(&unit); return 0; }
             }
@@ -3218,6 +3294,22 @@ static int cmd_list(Archive *ar, Options *o, char **args, int nargs)
     return 0;
 }
 
+static int ask_file_query(const char *verb, const char *name, Options *o)
+{
+    char ans[64];
+    if (!o->query) return 1;
+    if (o->query_none) return 0;
+    printf("%s \"%s\" (%s)? ", verb, name, "Yes/No/All/nOne");
+    fflush(stdout);
+    if (!fgets(ans, sizeof(ans), stdin)) return 0;
+    switch (tolower((unsigned char)ans[0])) {
+    case 'y': return 1;
+    case 'a': o->query = 0; return 1;
+    case 'o': o->query_none = 1; return 0;
+    default: return 0;
+    }
+}
+
 static int write_output_file(const char *path, const u8 *data, u32 size)
 {
     FILE *f;
@@ -3296,6 +3388,7 @@ static int cmd_extract(Archive *ar, Options *o, char **args, int nargs)
             }
             strncat(dest, nm, sizeof(dest) - strlen(dest) - 1);
         }
+        matched++;
         if (o->listfile_set || o->list_stdout) {
             FILE *lf = NULL;
             if (o->listfile_set) lf = fopen(o->listfile, "wb");
@@ -3304,10 +3397,9 @@ static int cmd_extract(Archive *ar, Options *o, char **args, int nargs)
                 fprintf(lf, "%s\r\n", de->name);
                 if (o->listfile_set) fclose(lf);
             }
-            matched++;
             continue;
         }
-        matched++;
+        if (!ask_file_query("Extract", dest, o)) continue;
         if (o->freshen_extract) {
             FileInfo ofi;
             if (get_file_info(dest, &ofi)) {
@@ -3883,6 +3975,7 @@ static int cmd_delete(Archive *ar, Options *o)
                 out_list_free(&list);
                 return 0;
             }
+            if (!ask_file_query("Delete", de->name, o)) continue;
             printf("Deleting %s\n", de->name);
             if (list.items[i].data) free(list.items[i].data);
             list.items[i].data = NULL;
@@ -4057,32 +4150,233 @@ static int cmd_comment(Archive *ar, Options *o)
     return 0;
 }
 
-static int append_dummy_recovery(const char *path)
+static u32 recovery_block_size(u32 oldsize)
+{
+    u32 v9 = oldsize / 80u;
+    u32 i;
+    if (v9 >= 768u) {
+        if (v9 < 65536u) {
+            i = 2048u;
+            while (i < v9) i <<= 1;
+            if (v9 < i - (i >> 2)) i >>= 1;
+        } else {
+            i = 65536u;
+        }
+    } else {
+        i = 512u;
+    }
+    return i;
+}
+
+static int add_recovery_data(const char *path, Archive *ar)
 {
     Buf b;
     FILE *f;
-    size_t oldsize;
-    u32 ecoff;
-    u8 block[530];
+    size_t exe_off;
+    u32 oldlen, block_size, group_sectors, num_sectors;
+    u32 i;
+    u8 *parity = NULL;
+    u8 *crcs = NULL;
+    u8 *rec = NULL;
+    size_t rec_len;
     memset(&b, 0, sizeof(b));
     if (!read_file_all(path, &b)) return 0;
-    if (b.len < IMP_HEADER_SIZE) { buf_free(&b); return 0; }
-    if (rd32(b.data + 12) != 0) { buf_free(&b); return 1; }
-    oldsize = b.len;
-    ecoff = (u32)oldsize;
-    memset(block, 0, sizeof(block));
-    memcpy(block, "IMPEC\0", 6);
-    if (!buf_append(&b, block, sizeof(block))) { buf_free(&b); return 0; }
-    wr32(b.data + 12, ecoff);
-    wr32(b.data + 20, (u32)b.len);
-    wr16(b.data + 40, 0);
-    wr16(b.data + 40, crc16_buf(b.data, IMP_HEADER_SIZE));
+    exe_off = ar->exe_off;
+    if (b.len < exe_off + IMP_HEADER_SIZE) { buf_free(&b); return 0; }
+    oldlen = (u32)(b.len - exe_off);
+    block_size = recovery_block_size(oldlen);
+    group_sectors = block_size / 512u;
+    if (!group_sectors) group_sectors = 1;
+    num_sectors = (oldlen + 511u) >> 9;
+    parity = (u8 *)calloc(block_size, 1);
+    crcs = (u8 *)malloc((size_t)num_sectors * 2);
+    rec_len = 16 + block_size + (size_t)num_sectors * 2;
+    rec = (u8 *)malloc(rec_len);
+    if (!parity || !crcs || !rec) {
+        free(parity); free(crcs); free(rec); buf_free(&b);
+        return 0;
+    }
+    /* update header first, then compute parity over the updated archive */
+    wr32(b.data + exe_off + 12, oldlen);
+    wr32(b.data + exe_off + 20, (u32)(oldlen + rec_len));
+    wr16(b.data + exe_off + 40, 0);
+    wr16(b.data + exe_off + 40, crc16_buf(b.data + exe_off, IMP_HEADER_SIZE));
+    for (i = 0; i < oldlen; i++)
+        parity[i % block_size] ^= b.data[exe_off + i];
+    for (i = 0; i < num_sectors; i++) {
+        u32 off = i * 512u;
+        u32 len = oldlen - off;
+        u16 c;
+        if (len > 512u) len = 512u;
+        c = crc16_buf(b.data + exe_off + off, len);
+        wr16(crcs + (size_t)i * 2, c);
+    }
+    memset(rec, 0, rec_len);
+    memcpy(rec, "IMPEC\0", 6);
+    wr32(rec + 8, group_sectors);
+    wr32(rec + 12, num_sectors);
+    memcpy(rec + 16, parity, block_size);
+    memcpy(rec + 16 + block_size, crcs, (size_t)num_sectors * 2);
+    if (!buf_append(&b, rec, rec_len)) {
+        free(parity); free(crcs); free(rec); buf_free(&b);
+        return 0;
+    }
     f = fopen(path, "wb");
-    if (!f) { buf_free(&b); return 0; }
+    if (!f) { free(parity); free(crcs); free(rec); buf_free(&b); return 0; }
     fwrite(b.data, 1, b.len, f);
     fclose(f);
-    buf_free(&b);
+    free(parity); free(crcs); free(rec); buf_free(&b);
     return 1;
+}
+
+static int repair_recovery_data(const char *path, Archive *ar, Options *o)
+{
+    Buf b, out;
+    const u8 *base;
+    const u8 *rec;
+    size_t exe_off, rec_off;
+    u32 oldlen, group_sectors, num_sectors, block_size;
+    size_t rec_len;
+    u32 s;
+    int *bad = NULL;
+    int badcount = 0, repaired = 0, unrepairable = 0;
+    char target[MAX_PATH_LEN];
+    const char *dot;
+    FILE *f;
+
+    memset(&b, 0, sizeof(b));
+    memset(&out, 0, sizeof(out));
+    if (!read_file_all(path, &b)) return RET_IO;
+    exe_off = ar->exe_off;
+    oldlen = ar->ecoffset;
+    rec_off = exe_off + oldlen;
+    if (rec_off + 16 > b.len) { buf_free(&b); return RET_DAMAGED; }
+    base = b.data + exe_off;
+    rec = b.data + rec_off;
+    if (memcmp(rec, "IMPEC\0", 6) != 0) {
+        fprintf(stderr, "Error recovery data damaged. Archive is not repairable.\n");
+        buf_free(&b);
+        return RET_DAMAGED;
+    }
+    group_sectors = rd32(rec + 8);
+    num_sectors = rd32(rec + 12);
+    if (!group_sectors || group_sectors > 128 ||
+        num_sectors > (oldlen + 511u) / 512u) {
+        fprintf(stderr, "Error recovery data damaged. Archive is not repairable.\n");
+        buf_free(&b);
+        return RET_DAMAGED;
+    }
+    block_size = group_sectors * 512u;
+    rec_len = 16 + block_size + (size_t)num_sectors * 2;
+    if (rec_off + rec_len > b.len) {
+        fprintf(stderr, "Error recovery data damaged. Archive is not repairable.\n");
+        buf_free(&b);
+        return RET_DAMAGED;
+    }
+    bad = (int *)malloc((size_t)num_sectors * sizeof(int));
+    if (!bad) { buf_free(&b); return RET_OUTOFMEMORY; }
+    for (s = 0; s < num_sectors; s++) bad[s] = 0;
+    for (s = 0; s < num_sectors; s++) {
+        u32 off = s * 512u;
+        u32 len = oldlen - off;
+        u16 c;
+        if (len > 512u) len = 512u;
+        c = crc16_buf(base + off, len);
+        if (c != rd16(rec + 16 + block_size + (size_t)s * 2))
+            bad[s] = 1;
+    }
+    for (s = 0; s < num_sectors; s++) if (bad[s]) badcount++;
+    /* determine output archive name: recover + extension in current directory */
+    dot = strrchr(base_name(path), '.');
+    if (dot && strlen(dot) < 16) {
+        strcpy(target, "recover");
+        strncat(target, dot, sizeof(target) - strlen(target) - 1);
+    } else {
+        strcpy(target, "recover.imp");
+    }
+    printf("Creating archive \"%s\"\n", target);
+    if (!badcount) {
+        printf("No damaged sectors found.\n");
+        free(bad); buf_free(&b);
+        return 0;
+    }
+    if (!buf_append(&out, b.data, b.len)) { free(bad); buf_free(&b); return RET_OUTOFMEMORY; }
+    {
+        u32 *group_bad = (u32 *)malloc((size_t)group_sectors * sizeof(u32));
+        u32 g;
+        if (!group_bad) { free(bad); buf_free(&out); buf_free(&b); return RET_OUTOFMEMORY; }
+        for (g = 0; g < group_sectors; g++) group_bad[g] = 0;
+        for (s = 0; s < num_sectors; s++) {
+            if (bad[s]) group_bad[s % group_sectors]++;
+        }
+        for (s = 0; s < num_sectors; s++) {
+            u32 r, len;
+            u32 g2;
+            if (!bad[s]) continue;
+            g2 = s % group_sectors;
+            if (group_bad[g2] > 1) {
+                unrepairable++;
+                continue;
+            }
+            len = oldlen - s * 512u;
+            if (len > 512u) len = 512u;
+            for (r = 0; r < len; r++) {
+                u8 val = rec[16 + g2 * 512u + r];
+                u32 t;
+                for (t = 0; t < num_sectors; t++) {
+                    u32 tl;
+                    if (t == s || (t % group_sectors) != g2) continue;
+                    tl = oldlen - t * 512u;
+                    if (tl > 512u) tl = 512u;
+                    if (r < tl)
+                        val ^= out.data[exe_off + t * 512u + r];
+                }
+                out.data[exe_off + s * 512u + r] = val;
+            }
+            repaired++;
+        }
+        free(group_bad);
+    }
+    if (!o->yes) {
+        FILE *tf = fopen(target, "rb");
+        if (tf) {
+            char ans[64];
+            fclose(tf);
+            printf("File \"%s\" already exists. Overwrite (%s)? ",
+                   target, "Yes/No/All/Rename");
+            fflush(stdout);
+            if (!fgets(ans, sizeof(ans), stdin) ||
+                (tolower((unsigned char)ans[0]) != 'y' &&
+                 tolower((unsigned char)ans[0]) != 'a')) {
+                free(bad); buf_free(&out); buf_free(&b);
+                return 0;
+            }
+        }
+    }
+    f = fopen(target, "wb");
+    if (!f) {
+        fprintf(stderr, "Cannot create \"%s\"\n", target);
+        free(bad); buf_free(&out); buf_free(&b);
+        return RET_IO;
+    }
+    fwrite(out.data, 1, out.len, f);
+    fclose(f);
+    if (!unrepairable) {
+        printf("%d damaged sector%s found and repaired.\n", badcount,
+               badcount == 1 ? "" : "s");
+    } else {
+        printf("%d damaged sector%s found\n", badcount,
+               badcount == 1 ? "" : "s");
+        if (repaired)
+            printf("%d sector%s repaired.\n", repaired,
+                   repaired == 1 ? "" : "s");
+        printf("%d sector%s not repairable.\n", unrepairable,
+               unrepairable == 1 ? "" : "s");
+    }
+    free(bad);
+    buf_free(&out);
+    buf_free(&b);
+    return 0;
 }
 
 static int remove_recovery_data(const char *path)
@@ -4111,6 +4405,35 @@ static int remove_recovery_data(const char *path)
     return 1;
 }
 
+static int try_repair_without_header(const char *path, Options *o)
+{
+    Buf b;
+    size_t p;
+    int found = -1;
+    Archive fake;
+    memset(&b, 0, sizeof(b));
+    if (!read_file_all(path, &b)) return -1;
+    if (b.len < 16) { buf_free(&b); return -1; }
+    for (p = b.len - 16; ; p--) {
+        if (p + 16 <= b.len && memcmp(b.data + p, "IMPEC\0", 6) == 0) {
+            u32 g = rd32(b.data + p + 8);
+            u32 n = rd32(b.data + p + 12);
+            if (g > 0 && g <= 128 && n > 0) {
+                size_t rec_len = 16 + (size_t)g * 512u + (size_t)n * 2u;
+                if (p + rec_len <= b.len) { found = (int)p; break; }
+            }
+        }
+        if (p == 0) break;
+    }
+    buf_free(&b);
+    if (found < 0) return -1;
+    memset(&fake, 0, sizeof(fake));
+    fake.exe_off = 0;
+    fake.ecoffset = (u32)found;
+    printf("Recovering archive \"%s\"\n", path);
+    return repair_recovery_data(path, &fake, o);
+}
+
 static int cmd_recovery(Archive *ar, Options *o)
 {
     if (o->recovery) {
@@ -4120,7 +4443,7 @@ static int cmd_recovery(Archive *ar, Options *o)
             return 0;
         }
         printf("Adding error recovery data to \"%s\"\n", o->archive_path);
-        if (!append_dummy_recovery(o->archive_path)) return RET_IO;
+        if (!add_recovery_data(o->archive_path, ar)) return RET_IO;
         return 0;
     }
     if (o->delete_after) {
@@ -4139,8 +4462,7 @@ static int cmd_recovery(Archive *ar, Options *o)
         return 2;
     }
     printf("Recovering archive \"%s\"\n", o->archive_path);
-    printf("No damaged sectors found.\n");
-    return 0;
+    return repair_recovery_data(o->archive_path, ar, o);
 }
 
 /* add / update / freshen */
@@ -4255,6 +4577,8 @@ static int cmd_add(Archive *ar, Options *o, int archive_exists,
             do_add = 1;
         }
         if (!do_add && !do_update) continue;
+        if (!ask_file_query(do_add ? "Add" : "Update", sf->stored, o))
+            continue;
         memset(&filebuf, 0, sizeof(filebuf));
         if (!read_file_all(sf->name, &filebuf)) {
             fprintf(stderr, "Cannot read \"%s\"\n", sf->name);
@@ -4313,7 +4637,19 @@ static int cmd_add(Archive *ar, Options *o, int archive_exists,
         buf_free(&out); src_list_free(&srcs); out_list_free(&list);
         return RET_IO;
     }
-    if (o->recovery) append_dummy_recovery(o->archive_path);
+    if (o->recovery) {
+        if (ar && ar->ecoffset) {
+            printf("Archive \"%s\" already has error recovery data.\n",
+                   o->archive_path);
+        } else {
+            Archive tmp_ar;
+            int pr = parse_archive(&tmp_ar, o->archive_path, NULL, 0);
+            if (pr == 0) {
+                add_recovery_data(o->archive_path, &tmp_ar);
+                archive_free(&tmp_ar);
+            }
+        }
+    }
     if (o->archive_ts) {
         DirEntry tsde;
         memset(&tsde, 0, sizeof(tsde));
@@ -4328,9 +4664,57 @@ static int cmd_add(Archive *ar, Options *o, int archive_exists,
         set_file_time_attrib(o->archive_path, &tsde);
     }
     print_total_summary(&list, &out);
-    if (o->delete_after) {
-        for (i = 0; i < srcs.count; i++) {
-            if (procflags[i]) remove(srcs.items[i].name);
+    if (o->delete_after || o->archive_bit) {
+        int had_errors = 0;
+        printf("Testing archive \"%s\"\n", o->archive_path);
+        for (i = 0; i < list.count; i++) {
+            DirEntry *de = &list.items[i].de;
+            if (de->flags & DFLAG_DIR) continue;
+            if (crc32_buf(list.items[i].data, list.items[i].data_len) != de->crc)
+                had_errors++;
+        }
+        if (!had_errors) {
+            printf("No errors found.\n");
+            for (i = 0; i < srcs.count; i++) {
+                if (!procflags[i]) continue;
+                if (o->archive_bit) {
+#ifdef _WIN32
+                    DWORD attr = GetFileAttributesA(srcs.items[i].name);
+                    if (attr != (DWORD)-1) {
+                        if (o->archive_bit == 1)
+                            attr &= ~(DWORD)FILE_ATTRIBUTE_ARCHIVE;
+                        else
+                            attr |= (DWORD)FILE_ATTRIBUTE_ARCHIVE;
+                        SetFileAttributesA(srcs.items[i].name, attr);
+                    }
+#endif
+                }
+                if (o->delete_after) {
+#ifdef _WIN32
+                    DWORD attr = GetFileAttributesA(srcs.items[i].name);
+                    if (attr != (DWORD)-1 &&
+                        (attr & FILE_ATTRIBUTE_READONLY)) {
+                        if (!o->yes) {
+                            char ans[64];
+                            printf("File \"%s\" is marked read-only. Delete anyway (%s)? ",
+                                   srcs.items[i].name, "Yes/No/All/nOne");
+                            fflush(stdout);
+                            if (!fgets(ans, sizeof(ans), stdin)) continue;
+                            if (tolower((unsigned char)ans[0]) != 'y' &&
+                                tolower((unsigned char)ans[0]) != 'a') continue;
+                        }
+                        SetFileAttributesA(srcs.items[i].name,
+                                           attr & ~(DWORD)FILE_ATTRIBUTE_READONLY);
+                    }
+                    DeleteFileA(srcs.items[i].name);
+#else
+                    remove(srcs.items[i].name);
+#endif
+                }
+            }
+        } else {
+            printf("%d file%s ha%s errors.\n", had_errors,
+                   had_errors == 1 ? "" : "s", had_errors == 1 ? "s" : "ve");
         }
     }
     buf_free(&out);
@@ -4420,7 +4804,8 @@ static int read_listfile_patterns(const char *file, char **arr, int *n)
     return 1;
 }
 
-static void parse_date_arg(const char *s, Options *o, int is_before)
+static int parse_date_arg(const char *s, Options *o, int is_before,
+                          char *bad, size_t badsz)
 {
     u32 date = 0, tod = 0;
     int len;
@@ -4429,6 +4814,12 @@ static void parse_date_arg(const char *s, Options *o, int is_before)
     time_t now;
     if (*p == 'b' || *p == 'B') p++;
     len = (int)strlen(p);
+    {
+        size_t cp = (size_t)len;
+        if (cp > 6) cp = 6;
+        memcpy(bad, p, cp);
+        bad[cp] = 0;
+    }
     if (len == 0) {
         now = time(NULL);
         tm = localtime(&now);
@@ -4445,42 +4836,29 @@ static void parse_date_arg(const char *s, Options *o, int is_before)
             digits[i] = p[i];
         digits[i] = 0;
         len = i;
+        if (len == 0) return 0;
         if (len > 6) {
-            /* YYMMDDHHMMSS or HHMMSS */
-            long v = atol(digits);
-            int hh, mm, ss;
-            if (v >= 2400 || len > 6) {
-                int datelen = len - 6;
-                char dbuf[16];
-                int j;
-                if (datelen > 6) datelen = 6;
-                for (j = 0; j < datelen; j++) dbuf[j] = digits[j];
-                dbuf[datelen] = 0;
-                {
-                    long dv = atol(dbuf);
-                    int yy = (int)(dv / 10000);
-                    int mo = (int)((dv / 100) % 100);
-                    int dd = (int)(dv % 100);
-                    int yy2 = yy - 80;
-                    if (yy2 < 0) yy2 += 100;
-                    date = ((u32)mo << 21) | ((u32)dd << 16) | ((u32)yy2 << 25);
-                }
-                {
-                    long tv = atol(digits + datelen);
-                    ss = (int)(tv % 100);
-                    mm = (int)((tv / 100) % 100);
-                    hh = (int)(tv / 10000);
-                    if (hh > 23 || mm > 59 || ss > 59) return;
-                    tod = ((u32)hh << 11) | ((u32)mm << 5) | ((u32)(ss / 2));
-                }
-            } else {
-                ss = (int)(v % 100);
-                mm = (int)((v / 100) % 100);
-                hh = (int)(v / 10000);
-                if (hh > 23 || mm > 59 || ss > 59) return;
-                date = 0;
-                tod = ((u32)hh << 11) | ((u32)mm << 5) | ((u32)(ss / 2));
-            }
+            char dbuf[8];
+            int j;
+            long dv, tv;
+            int yy, mo, dd, yy2, hh, mm, ss;
+            for (j = 0; j < 6; j++)
+                dbuf[j] = (j < len) ? digits[j] : '0';
+            dbuf[6] = 0;
+            dv = atol(dbuf);
+            yy = (int)(dv / 10000);
+            mo = (int)((dv / 100) % 100);
+            dd = (int)(dv % 100);
+            if (mo < 1 || mo > 12 || dd < 1 || dd > 31) return 0;
+            yy2 = yy - 80;
+            if (yy2 < 0) yy2 += 100;
+            date = ((u32)mo << 21) | ((u32)dd << 16) | ((u32)yy2 << 25);
+            tv = atol(digits + 6);
+            ss = (int)(tv % 100);
+            mm = (int)((tv / 100) % 100);
+            hh = (int)(tv / 10000);
+            if (hh > 23 || mm > 59 || ss > 59) return 0;
+            tod = ((u32)hh << 11) | ((u32)mm << 5) | ((u32)(ss / 2));
         } else {
             long dv = atol(digits);
             int yy = (int)(dv / 10000);
@@ -4488,12 +4866,13 @@ static void parse_date_arg(const char *s, Options *o, int is_before)
             int dd = (int)(dv % 100);
             int yy2 = yy - 80;
             if (yy2 < 0) yy2 += 100;
-            if (mo < 1 || mo > 12 || dd < 1 || dd > 31) return;
+            if (len != 6 || mo < 1 || mo > 12 || dd < 1 || dd > 31)
+                return 0;
             date = ((u32)mo << 21) | ((u32)dd << 16) | ((u32)yy2 << 25);
             tod = 0;
         }
     }
-    if (!date && !tod) return;
+    if (!date && !tod) return 0;
     {
         u32 packed = date | tod;
         if (is_before) {
@@ -4504,6 +4883,7 @@ static void parse_date_arg(const char *s, Options *o, int is_before)
             o->date_from_set = 1;
         }
     }
+    return 1;
 }
 
 static const char *usage_text1 =
@@ -4577,6 +4957,8 @@ static int switch_allowed(Options *o, int kind)
         return c == 0 || c == 1 || c == 2;
     case 13: /* -t date / -ts */
         return c == 0 || c == 1 || c == 2 || c == 3 || c == 4 || c == 5 || c == 9;
+    case 14: /* -b archive bit */
+        return c == 0 || c == 1 || c == 2 || c == 4;
     default:
         return 1;
     }
@@ -4657,6 +5039,9 @@ static int parse_switches(int argc, char **argv, Options *o)
             if (c == 't' && !switch_allowed(o, 13)) {
                 o->error_kind = 2; o->error_switch[0] = origc; o->error_switch[1] = 0; return 0;
             }
+            if (c == 'b' && !switch_allowed(o, 14)) {
+                o->error_kind = 2; o->error_switch[0] = origc; o->error_switch[1] = 0; return 0;
+            }
             switch (c) {
             case '0':
                 o->algorithm = 0; o->alg_set = 1; break;
@@ -4667,11 +5052,28 @@ static int parse_switches(int argc, char **argv, Options *o)
             case 'a':
                 if (*p == '-') { p++; break; }
                 while (*p) {
-                    char ac = (char)tolower((unsigned char)*p++);
-                    if ((ac == 'a' || ac == 'h' || ac == 'r' || ac == 's') &&
-                        (*p == '0' || *p == '1')) p++;
-                    else if (ac == ',') continue;
-                    else break;
+                    char ac;
+                    u32 bit = 0;
+                    ac = (char)tolower((unsigned char)*p++);
+                    if (ac == ',') continue;
+                    if (ac == 'a') bit = 0x20u;
+                    else if (ac == 'h') bit = 0x02u;
+                    else if (ac == 'r') bit = 0x01u;
+                    else if (ac == 's') bit = 0x04u;
+                    else if (ac == 'd') bit = 0x10u;
+                    else {
+                        o->error_kind = 2;
+                        o->error_switch[0] = origc; o->error_switch[1] = 0;
+                        return 0;
+                    }
+                    if (*p == '0' || *p == '1') {
+                        if (*p == '0') o->attr_exclude |= bit;
+                        else o->attr_include |= bit;
+                        p++;
+                    } else {
+                        o->attr_include |= bit;
+                    }
+                    if (*p == ',') p++;
                 }
                 break;
             case 'b':
@@ -4843,12 +5245,16 @@ static int parse_switches(int argc, char **argv, Options *o)
                     int before = 0;
                     const char *tp = p;
                     if (*tp == 'b' || *tp == 'B') { before = 1; tp++; }
-                    parse_date_arg(tp, o, before);
+                    if (!parse_date_arg(tp, o, before, o->error_text,
+                                        sizeof(o->error_text))) {
+                        o->error_kind = 3;
+                        return 0;
+                    }
                     p += strlen(p);
                 }
                 break;
             case 'u':
-                if (*p == '-') { o->block_size = 512u * 1024u; o->block_set = 0; p++; break; }
+                if (*p == '-') { o->block_size = 1024000u; o->block_set = 0; p++; break; }
                 if (isdigit((unsigned char)*p)) {
                     long val = atol(p);
                     while (isdigit((unsigned char)*p)) p++;
@@ -4964,6 +5370,8 @@ int main(int argc, char **argv)
     if (!parse_switches(argc, argv, &o)) {
         if (o.error_kind == 1)
             fprintf(stderr, "Error #2: Unknown switch \"%s\"\n", o.error_switch);
+        else if (o.error_kind == 3)
+            fprintf(stderr, "Error #5: Invalid date \"%s\"\n", o.error_text);
         else
             fprintf(stderr, "Error #3: Cannot use switch \"%s\" with command \"%s\"\n",
                     o.error_switch, command_switch_name(o.command, o.verbose));
@@ -5017,12 +5425,8 @@ int main(int argc, char **argv)
         /* for add/update/freshen the include list is not used as filter */
     }
 
-    /* apply working directory if requested */
-    if (o.workdir_set || o.use_workdir) {
-#ifdef _WIN32
-        if (o.workdir_set && o.workdir[0]) SetCurrentDirectoryA(o.workdir);
-#endif
-    }
+    /* -w/-wu select the temporary working directory; they do not
+       change the process current directory used to resolve file names */
 
     if (o.command == 0 || o.command == 1 || o.command == 2) {
         int exists;
@@ -5062,6 +5466,10 @@ int main(int argc, char **argv)
         o.command == 13) {
         int r = parse_archive(&ar, o.archive_path, NULL, 0);
         if (r < 0) {
+            if (o.command == 6 && !o.recovery && !o.delete_after) {
+                int rr = try_repair_without_header(o.archive_path, &o);
+                if (rr >= 0) { free(file_args); return rr; }
+            }
             if (r == -100) { print_error_code(-100, o.archive_path, NULL); free(file_args); return 7; }
             if (r == EIMP_NOT_IMP) { print_error_code(r, o.archive_path, NULL); free(file_args); return 6; }
             if (r == -1000 || r == -13) { print_error_code(-1000, o.archive_path, NULL); free(file_args); return 5; }
