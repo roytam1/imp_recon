@@ -219,6 +219,297 @@ static u16 crc16_buf(const void *buf, size_t n)
 }
 
 /* ------------------------------------------------------------------ */
+/* Blowfish cipher (standard pi-derived P array and S boxes)            */
+/* ------------------------------------------------------------------ */
+typedef struct {
+    u32 p[18];
+    u32 s[4][256];
+} Blowfish;
+
+static const u32 bf_init_p[18] = {
+    0x243F6A88u, 0x85A308D3u, 0x13198A2Eu, 0x03707344u, 0xA4093822u, 0x299F31D0u, 0x082EFA98u, 0xEC4E6C89u,
+    0x452821E6u, 0x38D01377u, 0xBE5466CFu, 0x34E90C6Cu, 0xC0AC29B7u, 0xC97C50DDu, 0x3F84D5B5u, 0xB5470917u,
+    0x9216D5D9u, 0x8979FB1Bu
+};
+
+static const u32 bf_init_s[4][256] = {
+    {
+        0xD1310BA6u, 0x98DFB5ACu, 0x2FFD72DBu, 0xD01ADFB7u, 0xB8E1AFEDu, 0x6A267E96u, 0xBA7C9045u, 0xF12C7F99u,
+        0x24A19947u, 0xB3916CF7u, 0x0801F2E2u, 0x858EFC16u, 0x636920D8u, 0x71574E69u, 0xA458FEA3u, 0xF4933D7Eu,
+        0x0D95748Fu, 0x728EB658u, 0x718BCD58u, 0x82154AEEu, 0x7B54A41Du, 0xC25A59B5u, 0x9C30D539u, 0x2AF26013u,
+        0xC5D1B023u, 0x286085F0u, 0xCA417918u, 0xB8DB38EFu, 0x8E79DCB0u, 0x603A180Eu, 0x6C9E0E8Bu, 0xB01E8A3Eu,
+        0xD71577C1u, 0xBD314B27u, 0x78AF2FDAu, 0x55605C60u, 0xE65525F3u, 0xAA55AB94u, 0x57489862u, 0x63E81440u,
+        0x55CA396Au, 0x2AAB10B6u, 0xB4CC5C34u, 0x1141E8CEu, 0xA15486AFu, 0x7C72E993u, 0xB3EE1411u, 0x636FBC2Au,
+        0x2BA9C55Du, 0x741831F6u, 0xCE5C3E16u, 0x9B87931Eu, 0xAFD6BA33u, 0x6C24CF5Cu, 0x7A325381u, 0x28958677u,
+        0x3B8F4898u, 0x6B4BB9AFu, 0xC4BFE81Bu, 0x66282193u, 0x61D809CCu, 0xFB21A991u, 0x487CAC60u, 0x5DEC8032u,
+        0xEF845D5Du, 0xE98575B1u, 0xDC262302u, 0xEB651B88u, 0x23893E81u, 0xD396ACC5u, 0x0F6D6FF3u, 0x83F44239u,
+        0x2E0B4482u, 0xA4842004u, 0x69C8F04Au, 0x9E1F9B5Eu, 0x21C66842u, 0xF6E96C9Au, 0x670C9C61u, 0xABD388F0u,
+        0x6A51A0D2u, 0xD8542F68u, 0x960FA728u, 0xAB5133A3u, 0x6EEF0B6Cu, 0x137A3BE4u, 0xBA3BF050u, 0x7EFB2A98u,
+        0xA1F1651Du, 0x39AF0176u, 0x66CA593Eu, 0x82430E88u, 0x8CEE8619u, 0x456F9FB4u, 0x7D84A5C3u, 0x3B8B5EBEu,
+        0xE06F75D8u, 0x85C12073u, 0x401A449Fu, 0x56C16AA6u, 0x4ED3AA62u, 0x363F7706u, 0x1BFEDF72u, 0x429B023Du,
+        0x37D0D724u, 0xD00A1248u, 0xDB0FEAD3u, 0x49F1C09Bu, 0x075372C9u, 0x80991B7Bu, 0x25D479D8u, 0xF6E8DEF7u,
+        0xE3FE501Au, 0xB6794C3Bu, 0x976CE0BDu, 0x04C006BAu, 0xC1A94FB6u, 0x409F60C4u, 0x5E5C9EC2u, 0x196A2463u,
+        0x68FB6FAFu, 0x3E6C53B5u, 0x1339B2EBu, 0x3B52EC6Fu, 0x6DFC511Fu, 0x9B30952Cu, 0xCC814544u, 0xAF5EBD09u,
+        0xBEE3D004u, 0xDE334AFDu, 0x660F2807u, 0x192E4BB3u, 0xC0CBA857u, 0x45C8740Fu, 0xD20B5F39u, 0xB9D3FBDBu,
+        0x5579C0BDu, 0x1A60320Au, 0xD6A100C6u, 0x402C7279u, 0x679F25FEu, 0xFB1FA3CCu, 0x8EA5E9F8u, 0xDB3222F8u,
+        0x3C7516DFu, 0xFD616B15u, 0x2F501EC8u, 0xAD0552ABu, 0x323DB5FAu, 0xFD238760u, 0x53317B48u, 0x3E00DF82u,
+        0x9E5C57BBu, 0xCA6F8CA0u, 0x1A87562Eu, 0xDF1769DBu, 0xD542A8F6u, 0x287EFFC3u, 0xAC6732C6u, 0x8C4F5573u,
+        0x695B27B0u, 0xBBCA58C8u, 0xE1FFA35Du, 0xB8F011A0u, 0x10FA3D98u, 0xFD2183B8u, 0x4AFCB56Cu, 0x2DD1D35Bu,
+        0x9A53E479u, 0xB6F84565u, 0xD28E49BCu, 0x4BFB9790u, 0xE1DDF2DAu, 0xA4CB7E33u, 0x62FB1341u, 0xCEE4C6E8u,
+        0xEF20CADAu, 0x36774C01u, 0xD07E9EFEu, 0x2BF11FB4u, 0x95DBDA4Du, 0xAE909198u, 0xEAAD8E71u, 0x6B93D5A0u,
+        0xD08ED1D0u, 0xAFC725E0u, 0x8E3C5B2Fu, 0x8E7594B7u, 0x8FF6E2FBu, 0xF2122B64u, 0x8888B812u, 0x900DF01Cu,
+        0x4FAD5EA0u, 0x688FC31Cu, 0xD1CFF191u, 0xB3A8C1ADu, 0x2F2F2218u, 0xBE0E1777u, 0xEA752DFEu, 0x8B021FA1u,
+        0xE5A0CC0Fu, 0xB56F74E8u, 0x18ACF3D6u, 0xCE89E299u, 0xB4A84FE0u, 0xFD13E0B7u, 0x7CC43B81u, 0xD2ADA8D9u,
+        0x165FA266u, 0x80957705u, 0x93CC7314u, 0x211A1477u, 0xE6AD2065u, 0x77B5FA86u, 0xC75442F5u, 0xFB9D35CFu,
+        0xEBCDAF0Cu, 0x7B3E89A0u, 0xD6411BD3u, 0xAE1E7E49u, 0x00250E2Du, 0x2071B35Eu, 0x226800BBu, 0x57B8E0AFu,
+        0x2464369Bu, 0xF009B91Eu, 0x5563911Du, 0x59DFA6AAu, 0x78C14389u, 0xD95A537Fu, 0x207D5BA2u, 0x02E5B9C5u,
+        0x83260376u, 0x6295CFA9u, 0x11C81968u, 0x4E734A41u, 0xB3472DCAu, 0x7B14A94Au, 0x1B510052u, 0x9A532915u,
+        0xD60F573Fu, 0xBC9BC6E4u, 0x2B60A476u, 0x81E67400u, 0x08BA6FB5u, 0x571BE91Fu, 0xF296EC6Bu, 0x2A0DD915u,
+        0xB6636521u, 0xE7B9F9B6u, 0xFF34052Eu, 0xC5855664u, 0x53B02D5Du, 0xA99F8FA1u, 0x08BA4799u, 0x6E85076Au
+    },
+    {
+        0x4B7A70E9u, 0xB5B32944u, 0xDB75092Eu, 0xC4192623u, 0xAD6EA6B0u, 0x49A7DF7Du, 0x9CEE60B8u, 0x8FEDB266u,
+        0xECAA8C71u, 0x699A17FFu, 0x5664526Cu, 0xC2B19EE1u, 0x193602A5u, 0x75094C29u, 0xA0591340u, 0xE4183A3Eu,
+        0x3F54989Au, 0x5B429D65u, 0x6B8FE4D6u, 0x99F73FD6u, 0xA1D29C07u, 0xEFE830F5u, 0x4D2D38E6u, 0xF0255DC1u,
+        0x4CDD2086u, 0x8470EB26u, 0x6382E9C6u, 0x021ECC5Eu, 0x09686B3Fu, 0x3EBAEFC9u, 0x3C971814u, 0x6B6A70A1u,
+        0x687F3584u, 0x52A0E286u, 0xB79C5305u, 0xAA500737u, 0x3E07841Cu, 0x7FDEAE5Cu, 0x8E7D44ECu, 0x5716F2B8u,
+        0xB03ADA37u, 0xF0500C0Du, 0xF01C1F04u, 0x0200B3FFu, 0xAE0CF51Au, 0x3CB574B2u, 0x25837A58u, 0xDC0921BDu,
+        0xD19113F9u, 0x7CA92FF6u, 0x94324773u, 0x22F54701u, 0x3AE5E581u, 0x37C2DADCu, 0xC8B57634u, 0x9AF3DDA7u,
+        0xA9446146u, 0x0FD0030Eu, 0xECC8C73Eu, 0xA4751E41u, 0xE238CD99u, 0x3BEA0E2Fu, 0x3280BBA1u, 0x183EB331u,
+        0x4E548B38u, 0x4F6DB908u, 0x6F420D03u, 0xF60A04BFu, 0x2CB81290u, 0x24977C79u, 0x5679B072u, 0xBCAF89AFu,
+        0xDE9A771Fu, 0xD9930810u, 0xB38BAE12u, 0xDCCF3F2Eu, 0x5512721Fu, 0x2E6B7124u, 0x501ADDE6u, 0x9F84CD87u,
+        0x7A584718u, 0x7408DA17u, 0xBC9F9ABCu, 0xE94B7D8Cu, 0xEC7AEC3Au, 0xDB851DFAu, 0x63094366u, 0xC464C3D2u,
+        0xEF1C1847u, 0x3215D908u, 0xDD433B37u, 0x24C2BA16u, 0x12A14D43u, 0x2A65C451u, 0x50940002u, 0x133AE4DDu,
+        0x71DFF89Eu, 0x10314E55u, 0x81AC77D6u, 0x5F11199Bu, 0x043556F1u, 0xD7A3C76Bu, 0x3C11183Bu, 0x5924A509u,
+        0xF28FE6EDu, 0x97F1FBFAu, 0x9EBABF2Cu, 0x1E153C6Eu, 0x86E34570u, 0xEAE96FB1u, 0x860E5E0Au, 0x5A3E2AB3u,
+        0x771FE71Cu, 0x4E3D06FAu, 0x2965DCB9u, 0x99E71D0Fu, 0x803E89D6u, 0x5266C825u, 0x2E4CC978u, 0x9C10B36Au,
+        0xC6150EBAu, 0x94E2EA78u, 0xA5FC3C53u, 0x1E0A2DF4u, 0xF2F74EA7u, 0x361D2B3Du, 0x1939260Fu, 0x19C27960u,
+        0x5223A708u, 0xF71312B6u, 0xEBADFE6Eu, 0xEAC31F66u, 0xE3BC4595u, 0xA67BC883u, 0xB17F37D1u, 0x018CFF28u,
+        0xC332DDEFu, 0xBE6C5AA5u, 0x65582185u, 0x68AB9802u, 0xEECEA50Fu, 0xDB2F953Bu, 0x2AEF7DADu, 0x5B6E2F84u,
+        0x1521B628u, 0x29076170u, 0xECDD4775u, 0x619F1510u, 0x13CCA830u, 0xEB61BD96u, 0x0334FE1Eu, 0xAA0363CFu,
+        0xB5735C90u, 0x4C70A239u, 0xD59E9E0Bu, 0xCBAADE14u, 0xEECC86BCu, 0x60622CA7u, 0x9CAB5CABu, 0xB2F3846Eu,
+        0x648B1EAFu, 0x19BDF0CAu, 0xA02369B9u, 0x655ABB50u, 0x40685A32u, 0x3C2AB4B3u, 0x319EE9D5u, 0xC021B8F7u,
+        0x9B540B19u, 0x875FA099u, 0x95F7997Eu, 0x623D7DA8u, 0xF837889Au, 0x97E32D77u, 0x11ED935Fu, 0x16681281u,
+        0x0E358829u, 0xC7E61FD6u, 0x96DEDFA1u, 0x7858BA99u, 0x57F584A5u, 0x1B227263u, 0x9B83C3FFu, 0x1AC24696u,
+        0xCDB30AEBu, 0x532E3054u, 0x8FD948E4u, 0x6DBC3128u, 0x58EBF2EFu, 0x34C6FFEAu, 0xFE28ED61u, 0xEE7C3C73u,
+        0x5D4A14D9u, 0xE864B7E3u, 0x42105D14u, 0x203E13E0u, 0x45EEE2B6u, 0xA3AAABEAu, 0xDB6C4F15u, 0xFACB4FD0u,
+        0xC742F442u, 0xEF6ABBB5u, 0x654F3B1Du, 0x41CD2105u, 0xD81E799Eu, 0x86854DC7u, 0xE44B476Au, 0x3D816250u,
+        0xCF62A1F2u, 0x5B8D2646u, 0xFC8883A0u, 0xC1C7B6A3u, 0x7F1524C3u, 0x69CB7492u, 0x47848A0Bu, 0x5692B285u,
+        0x095BBF00u, 0xAD19489Du, 0x1462B174u, 0x23820E00u, 0x58428D2Au, 0x0C55F5EAu, 0x1DADF43Eu, 0x233F7061u,
+        0x3372F092u, 0x8D937E41u, 0xD65FECF1u, 0x6C223BDBu, 0x7CDE3759u, 0xCBEE7460u, 0x4085F2A7u, 0xCE77326Eu,
+        0xA6078084u, 0x19F8509Eu, 0xE8EFD855u, 0x61D99735u, 0xA969A7AAu, 0xC50C06C2u, 0x5A04ABFCu, 0x800BCADCu,
+        0x9E447A2Eu, 0xC3453484u, 0xFDD56705u, 0x0E1E9EC9u, 0xDB73DBD3u, 0x105588CDu, 0x675FDA79u, 0xE3674340u,
+        0xC5C43465u, 0x713E38D8u, 0x3D28F89Eu, 0xF16DFF20u, 0x153E21E7u, 0x8FB03D4Au, 0xE6E39F2Bu, 0xDB83ADF7u
+    },
+    {
+        0xE93D5A68u, 0x948140F7u, 0xF64C261Cu, 0x94692934u, 0x411520F7u, 0x7602D4F7u, 0xBCF46B2Eu, 0xD4A20068u,
+        0xD4082471u, 0x3320F46Au, 0x43B7D4B7u, 0x500061AFu, 0x1E39F62Eu, 0x97244546u, 0x14214F74u, 0xBF8B8840u,
+        0x4D95FC1Du, 0x96B591AFu, 0x70F4DDD3u, 0x66A02F45u, 0xBFBC09ECu, 0x03BD9785u, 0x7FAC6DD0u, 0x31CB8504u,
+        0x96EB27B3u, 0x55FD3941u, 0xDA2547E6u, 0xABCA0A9Au, 0x28507825u, 0x530429F4u, 0x0A2C86DAu, 0xE9B66DFBu,
+        0x68DC1462u, 0xD7486900u, 0x680EC0A4u, 0x27A18DEEu, 0x4F3FFEA2u, 0xE887AD8Cu, 0xB58CE006u, 0x7AF4D6B6u,
+        0xAACE1E7Cu, 0xD3375FECu, 0xCE78A399u, 0x406B2A42u, 0x20FE9E35u, 0xD9F385B9u, 0xEE39D7ABu, 0x3B124E8Bu,
+        0x1DC9FAF7u, 0x4B6D1856u, 0x26A36631u, 0xEAE397B2u, 0x3A6EFA74u, 0xDD5B4332u, 0x6841E7F7u, 0xCA7820FBu,
+        0xFB0AF54Eu, 0xD8FEB397u, 0x454056ACu, 0xBA489527u, 0x55533A3Au, 0x20838D87u, 0xFE6BA9B7u, 0xD096954Bu,
+        0x55A867BCu, 0xA1159A58u, 0xCCA92963u, 0x99E1DB33u, 0xA62A4A56u, 0x3F3125F9u, 0x5EF47E1Cu, 0x9029317Cu,
+        0xFDF8E802u, 0x04272F70u, 0x80BB155Cu, 0x05282CE3u, 0x95C11548u, 0xE4C66D22u, 0x48C1133Fu, 0xC70F86DCu,
+        0x07F9C9EEu, 0x41041F0Fu, 0x404779A4u, 0x5D886E17u, 0x325F51EBu, 0xD59BC0D1u, 0xF2BCC18Fu, 0x41113564u,
+        0x257B7834u, 0x602A9C60u, 0xDFF8E8A3u, 0x1F636C1Bu, 0x0E12B4C2u, 0x02E1329Eu, 0xAF664FD1u, 0xCAD18115u,
+        0x6B2395E0u, 0x333E92E1u, 0x3B240B62u, 0xEEBEB922u, 0x85B2A20Eu, 0xE6BA0D99u, 0xDE720C8Cu, 0x2DA2F728u,
+        0xD0127845u, 0x95B794FDu, 0x647D0862u, 0xE7CCF5F0u, 0x5449A36Fu, 0x877D48FAu, 0xC39DFD27u, 0xF33E8D1Eu,
+        0x0A476341u, 0x992EFF74u, 0x3A6F6EABu, 0xF4F8FD37u, 0xA812DC60u, 0xA1EBDDF8u, 0x991BE14Cu, 0xDB6E6B0Du,
+        0xC67B5510u, 0x6D672C37u, 0x2765D43Bu, 0xDCD0E804u, 0xF1290DC7u, 0xCC00FFA3u, 0xB5390F92u, 0x690FED0Bu,
+        0x667B9FFBu, 0xCEDB7D9Cu, 0xA091CF0Bu, 0xD9155EA3u, 0xBB132F88u, 0x515BAD24u, 0x7B9479BFu, 0x763BD6EBu,
+        0x37392EB3u, 0xCC115979u, 0x8026E297u, 0xF42E312Du, 0x6842ADA7u, 0xC66A2B3Bu, 0x12754CCCu, 0x782EF11Cu,
+        0x6A124237u, 0xB79251E7u, 0x06A1BBE6u, 0x4BFB6350u, 0x1A6B1018u, 0x11CAEDFAu, 0x3D25BDD8u, 0xE2E1C3C9u,
+        0x44421659u, 0x0A121386u, 0xD90CEC6Eu, 0xD5ABEA2Au, 0x64AF674Eu, 0xDA86A85Fu, 0xBEBFE988u, 0x64E4C3FEu,
+        0x9DBC8057u, 0xF0F7C086u, 0x60787BF8u, 0x6003604Du, 0xD1FD8346u, 0xF6381FB0u, 0x7745AE04u, 0xD736FCCCu,
+        0x83426B33u, 0xF01EAB71u, 0xB0804187u, 0x3C005E5Fu, 0x77A057BEu, 0xBDE8AE24u, 0x55464299u, 0xBF582E61u,
+        0x4E58F48Fu, 0xF2DDFDA2u, 0xF474EF38u, 0x8789BDC2u, 0x5366F9C3u, 0xC8B38E74u, 0xB475F255u, 0x46FCD9B9u,
+        0x7AEB2661u, 0x8B1DDF84u, 0x846A0E79u, 0x915F95E2u, 0x466E598Eu, 0x20B45770u, 0x8CD55591u, 0xC902DE4Cu,
+        0xB90BACE1u, 0xBB8205D0u, 0x11A86248u, 0x7574A99Eu, 0xB77F19B6u, 0xE0A9DC09u, 0x662D09A1u, 0xC4324633u,
+        0xE85A1F02u, 0x09F0BE8Cu, 0x4A99A025u, 0x1D6EFE10u, 0x1AB93D1Du, 0x0BA5A4DFu, 0xA186F20Fu, 0x2868F169u,
+        0xDCB7DA83u, 0x573906FEu, 0xA1E2CE9Bu, 0x4FCD7F52u, 0x50115E01u, 0xA70683FAu, 0xA002B5C4u, 0x0DE6D027u,
+        0x9AF88C27u, 0x773F8641u, 0xC3604C06u, 0x61A806B5u, 0xF0177A28u, 0xC0F586E0u, 0x006058AAu, 0x30DC7D62u,
+        0x11E69ED7u, 0x2338EA63u, 0x53C2DD94u, 0xC2C21634u, 0xBBCBEE56u, 0x90BCB6DEu, 0xEBFC7DA1u, 0xCE591D76u,
+        0x6F05E409u, 0x4B7C0188u, 0x39720A3Du, 0x7C927C24u, 0x86E3725Fu, 0x724D9DB9u, 0x1AC15BB4u, 0xD39EB8FCu,
+        0xED545578u, 0x08FCA5B5u, 0xD83D7CD3u, 0x4DAD0FC4u, 0x1E50EF5Eu, 0xB161E6F8u, 0xA28514D9u, 0x6C51133Cu,
+        0x6FD5C7E7u, 0x56E14EC4u, 0x362ABFCEu, 0xDDC6C837u, 0xD79A3234u, 0x92638212u, 0x670EFA8Eu, 0x406000E0u
+    },
+    {
+        0x3A39CE37u, 0xD3FAF5CFu, 0xABC27737u, 0x5AC52D1Bu, 0x5CB0679Eu, 0x4FA33742u, 0xD3822740u, 0x99BC9BBEu,
+        0xD5118E9Du, 0xBF0F7315u, 0xD62D1C7Eu, 0xC700C47Bu, 0xB78C1B6Bu, 0x21A19045u, 0xB26EB1BEu, 0x6A366EB4u,
+        0x5748AB2Fu, 0xBC946E79u, 0xC6A376D2u, 0x6549C2C8u, 0x530FF8EEu, 0x468DDE7Du, 0xD5730A1Du, 0x4CD04DC6u,
+        0x2939BBDBu, 0xA9BA4650u, 0xAC9526E8u, 0xBE5EE304u, 0xA1FAD5F0u, 0x6A2D519Au, 0x63EF8CE2u, 0x9A86EE22u,
+        0xC089C2B8u, 0x43242EF6u, 0xA51E03AAu, 0x9CF2D0A4u, 0x83C061BAu, 0x9BE96A4Du, 0x8FE51550u, 0xBA645BD6u,
+        0x2826A2F9u, 0xA73A3AE1u, 0x4BA99586u, 0xEF5562E9u, 0xC72FEFD3u, 0xF752F7DAu, 0x3F046F69u, 0x77FA0A59u,
+        0x80E4A915u, 0x87B08601u, 0x9B09E6ADu, 0x3B3EE593u, 0xE990FD5Au, 0x9E34D797u, 0x2CF0B7D9u, 0x022B8B51u,
+        0x96D5AC3Au, 0x017DA67Du, 0xD1CF3ED6u, 0x7C7D2D28u, 0x1F9F25CFu, 0xADF2B89Bu, 0x5AD6B472u, 0x5A88F54Cu,
+        0xE029AC71u, 0xE019A5E6u, 0x47B0ACFDu, 0xED93FA9Bu, 0xE8D3C48Du, 0x283B57CCu, 0xF8D56629u, 0x79132E28u,
+        0x785F0191u, 0xED756055u, 0xF7960E44u, 0xE3D35E8Cu, 0x15056DD4u, 0x88F46DBAu, 0x03A16125u, 0x0564F0BDu,
+        0xC3EB9E15u, 0x3C9057A2u, 0x97271AECu, 0xA93A072Au, 0x1B3F6D9Bu, 0x1E6321F5u, 0xF59C66FBu, 0x26DCF319u,
+        0x7533D928u, 0xB155FDF5u, 0x03563482u, 0x8ABA3CBBu, 0x28517711u, 0xC20AD9F8u, 0xABCC5167u, 0xCCAD925Fu,
+        0x4DE81751u, 0x3830DC8Eu, 0x379D5862u, 0x9320F991u, 0xEA7A90C2u, 0xFB3E7BCEu, 0x5121CE64u, 0x774FBE32u,
+        0xA8B6E37Eu, 0xC3293D46u, 0x48DE5369u, 0x6413E680u, 0xA2AE0810u, 0xDD6DB224u, 0x69852DFDu, 0x09072166u,
+        0xB39A460Au, 0x6445C0DDu, 0x586CDECFu, 0x1C20C8AEu, 0x5BBEF7DDu, 0x1B588D40u, 0xCCD2017Fu, 0x6BB4E3BBu,
+        0xDDA26A7Eu, 0x3A59FF45u, 0x3E350A44u, 0xBCB4CDD5u, 0x72EACEA8u, 0xFA6484BBu, 0x8D6612AEu, 0xBF3C6F47u,
+        0xD29BE463u, 0x542F5D9Eu, 0xAEC2771Bu, 0xF64E6370u, 0x740E0D8Du, 0xE75B1357u, 0xF8721671u, 0xAF537D5Du,
+        0x4040CB08u, 0x4EB4E2CCu, 0x34D2466Au, 0x0115AF84u, 0xE1B00428u, 0x95983A1Du, 0x06B89FB4u, 0xCE6EA048u,
+        0x6F3F3B82u, 0x3520AB82u, 0x011A1D4Bu, 0x277227F8u, 0x611560B1u, 0xE7933FDCu, 0xBB3A792Bu, 0x344525BDu,
+        0xA08839E1u, 0x51CE794Bu, 0x2F32C9B7u, 0xA01FBAC9u, 0xE01CC87Eu, 0xBCC7D1F6u, 0xCF0111C3u, 0xA1E8AAC7u,
+        0x1A908749u, 0xD44FBD9Au, 0xD0DADECBu, 0xD50ADA38u, 0x0339C32Au, 0xC6913667u, 0x8DF9317Cu, 0xE0B12B4Fu,
+        0xF79E59B7u, 0x43F5BB3Au, 0xF2D519FFu, 0x27D9459Cu, 0xBF97222Cu, 0x15E6FC2Au, 0x0F91FC71u, 0x9B941525u,
+        0xFAE59361u, 0xCEB69CEBu, 0xC2A86459u, 0x12BAA8D1u, 0xB6C1075Eu, 0xE3056A0Cu, 0x10D25065u, 0xCB03A442u,
+        0xE0EC6E0Eu, 0x1698DB3Bu, 0x4C98A0BEu, 0x3278E964u, 0x9F1F9532u, 0xE0D392DFu, 0xD3A0342Bu, 0x8971F21Eu,
+        0x1B0A7441u, 0x4BA3348Cu, 0xC5BE7120u, 0xC37632D8u, 0xDF359F8Du, 0x9B992F2Eu, 0xE60B6F47u, 0x0FE3F11Du,
+        0xE54CDA54u, 0x1EDAD891u, 0xCE6279CFu, 0xCD3E7E6Fu, 0x1618B166u, 0xFD2C1D05u, 0x848FD2C5u, 0xF6FB2299u,
+        0xF523F357u, 0xA6327623u, 0x93A83531u, 0x56CCCD02u, 0xACF08162u, 0x5A75EBB5u, 0x6E163697u, 0x88D273CCu,
+        0xDE966292u, 0x81B949D0u, 0x4C50901Bu, 0x71C65614u, 0xE6C6C7BDu, 0x327A140Au, 0x45E1D006u, 0xC3F27B9Au,
+        0xC9AA53FDu, 0x62A80F00u, 0xBB25BFE2u, 0x35BDD2F6u, 0x71126905u, 0xB2040222u, 0xB6CBCF7Cu, 0xCD769C2Bu,
+        0x53113EC0u, 0x1640E3D3u, 0x38ABBD60u, 0x2547ADF0u, 0xBA38209Cu, 0xF746CE76u, 0x77AFA1C5u, 0x20756060u,
+        0x85CBFE4Eu, 0x8AE88DD8u, 0x7AAAF9B0u, 0x4CF9AA7Eu, 0x1948C25Cu, 0x02FB8A8Cu, 0x01C36AE4u, 0xD6EBE1F9u,
+        0x90D4F869u, 0xA65CDEA0u, 0x3F09252Du, 0xC208E69Fu, 0xB74E6132u, 0xCE77E25Bu, 0x578FDFE3u, 0x3AC372E6u
+    }
+};
+static u32 bf_load_be(const u8 *p)
+{
+    return ((u32)p[0] << 24) | ((u32)p[1] << 16) |
+           ((u32)p[2] << 8) | (u32)p[3];
+}
+
+static void bf_store_be(u8 *p, u32 v)
+{
+    p[0] = (u8)((v >> 24) & 0xFF);
+    p[1] = (u8)((v >> 16) & 0xFF);
+    p[2] = (u8)((v >> 8) & 0xFF);
+    p[3] = (u8)(v & 0xFF);
+}
+
+static u32 bf_f(const Blowfish *bf, u32 x)
+{
+    return ((bf->s[0][(x >> 24) & 0xFF] + bf->s[1][(x >> 16) & 0xFF]) ^
+            bf->s[2][(x >> 8) & 0xFF]) + bf->s[3][x & 0xFF];
+}
+
+static void bf_encrypt_words(const Blowfish *bf, u32 *xl, u32 *xr)
+{
+    u32 l = *xl, r = *xr, t;
+    int i;
+    for (i = 0; i < 16; i++) {
+        l ^= bf->p[i];
+        r ^= bf_f(bf, l);
+        t = l; l = r; r = t;
+    }
+    t = l; l = r; r = t;
+    r ^= bf->p[16];
+    l ^= bf->p[17];
+    *xl = l;
+    *xr = r;
+}
+
+static void bf_decrypt_words(const Blowfish *bf, u32 *xl, u32 *xr)
+{
+    u32 l = *xl, r = *xr, t;
+    int i;
+    for (i = 17; i > 1; i--) {
+        l ^= bf->p[i];
+        r ^= bf_f(bf, l);
+        t = l; l = r; r = t;
+    }
+    t = l; l = r; r = t;
+    r ^= bf->p[1];
+    l ^= bf->p[0];
+    *xl = l;
+    *xr = r;
+}
+
+static void bf_crypt_block(const Blowfish *bf, u8 *blk, int decrypt, int le)
+{
+    u32 l, r;
+    if (le) {
+        l = rd32(blk);
+        r = rd32(blk + 4);
+    } else {
+        l = bf_load_be(blk);
+        r = bf_load_be(blk + 4);
+    }
+    if (decrypt)
+        bf_decrypt_words(bf, &l, &r);
+    else
+        bf_encrypt_words(bf, &l, &r);
+    if (le) {
+        wr32(blk, l);
+        wr32(blk + 4, r);
+    } else {
+        bf_store_be(blk, l);
+        bf_store_be(blk + 4, r);
+    }
+}
+
+static void bf_init_state(Blowfish *bf, const u8 *key, int keylen)
+{
+    int i, j, k, x;
+    u32 l = 0, r = 0;
+    memcpy(bf->p, bf_init_p, sizeof(bf->p));
+    memcpy(bf->s, bf_init_s, sizeof(bf->s));
+    j = 0;
+    for (i = 0; i < 18; i++) {
+        u32 data = 0;
+        for (k = 0; k < 4; k++) {
+            data = (data << 8) | (u32)key[j];
+            j++;
+            if (j >= keylen) j = 0;
+        }
+        bf->p[i] ^= data;
+    }
+    for (i = 0; i < 18; i += 2) {
+        bf_encrypt_words(bf, &l, &r);
+        bf->p[i] = l;
+        bf->p[i + 1] = r;
+    }
+    for (x = 0; x < 4; x++) {
+        for (i = 0; i < 256; i += 2) {
+            bf_encrypt_words(bf, &l, &r);
+            bf->s[x][i] = l;
+            bf->s[x][i + 1] = r;
+        }
+    }
+}
+
+/* mode: 0=CBC big-endian, 1=ECB big-endian, 2=CBC little-endian, 3=ECB little-endian */
+static void blowfish_crypt_buffer(const u8 *key, size_t keylen, u8 *data,
+                                  size_t len, int decrypt, int mode)
+{
+    Blowfish bf;
+    size_t off;
+    int ecb = mode & 1;
+    int le = (mode >> 1) & 1;
+    u8 prev[8] = {0,0,0,0,0,0,0,0};
+    if (!len || !keylen) return;
+    bf_init_state(&bf, key, (int)keylen);
+    for (off = 0; off + 8 <= len; off += 8) {
+        u8 ct[8], tmp[8];
+        int i;
+        if (decrypt) {
+            memcpy(ct, data + off, 8);
+            bf_crypt_block(&bf, data + off, 1, le);
+            if (!ecb) {
+                for (i = 0; i < 8; i++) data[off + i] ^= prev[i];
+            }
+            memcpy(prev, ct, 8);
+        } else {
+            if (!ecb) {
+                for (i = 0; i < 8; i++) tmp[i] = (u8)(data[off + i] ^ prev[i]);
+                bf_crypt_block(&bf, tmp, 0, le);
+                memcpy(data + off, tmp, 8);
+            } else {
+                bf_crypt_block(&bf, data + off, 0, le);
+            }
+            memcpy(prev, data + off, 8);
+        }
+    }
+}
+
+/* ------------------------------------------------------------------ */
 /* bit reader / writer                                                */
 /* ------------------------------------------------------------------ */
 typedef struct {
@@ -1001,6 +1292,79 @@ typedef struct {
     char comment[MAX_FILECOMMENT + 1];
 } DirEntry;
 
+/* command options */
+typedef struct {
+    int command;           /* 0=a,1=f,2=u,3=d,4=e,5=l/v,6=r,9=c,11=j,12=?,13=t,10=b */
+    int verbose;           /* v command */
+    int algorithm;         /* 0 store,1 LZ,2 BWT */
+    int alg_set;
+    int level;             /* 0,1,2 */
+    int multimedia;
+    int yes;               /* -y */
+    int yes_readonly;
+    int no_query;          /* default? */
+    int query;             /* -q */
+    int query_none;        /* nOne answer to query */
+    int recurse;           /* -r */
+    int recurse_wild_only; /* -rw */
+    int no_progress;       /* -g */
+    int store_mode;        /* byte 42A5EB etc: -p- no path */
+    int p_nopath;          /* -p- */
+    int p_full;            /* -pf */
+    int p_rel;             /* -pl */
+    char p_trunc[MAX_PATH_LEN];
+    int p_trunc_set;
+    int outpath_set;
+    char outpath[MAX_PATH_LEN];
+    int unit_set;
+    u32 unit_size;
+    int block_set;
+    u32 block_size;
+    int volume_mode;
+    u32 volume_size;
+    int volume_prompt;
+    int volume_start;
+    int sort_mode;         /* -s sort for list/comment */
+    int sort_reverse;
+    u32 date_from;         /* packed FAT date<<16|time lower bound */
+    u32 date_to;           /* upper bound exclusive */
+    int date_from_set, date_to_set;
+    u32 attr_include;
+    u32 attr_exclude;
+    int archive_ts;        /* -ts */
+    int delete_after;      /* -d */
+    int new_only;          /* -n */
+    int freshen_extract;   /* -f */
+    int archive_bit;       /* -b: 0/1/2 unset/clear/set */
+    int comment_mode;      /* -c: 0=off,1=new,2=updated,3=all ; -c- off */
+    int arch_comment_mode; /* -i: 0 none,1 prompt,2 file,3 delete */
+    int arch_comment_file_set;
+    char arch_comment_file[MAX_PATH_LEN];
+    int recovery;          /* -e */
+    char workdir[MAX_PATH_LEN];
+    int workdir_set;
+    int use_workdir;
+    char listfile[MAX_PATH_LEN]; /* -l output filename */
+    int listfile_set;
+    int list_stdout;
+    char *exclude[256];
+    int nexclude;
+    char *include[256];
+    int ninclude;
+    int include_from_listfile;
+    u32 block_mem;         /* original dword_43127C not needed */
+    char archive_path[MAX_PATH_LEN];
+    char cipher_key[64];
+    int cipher_key_len;
+    int cipher_key_set;
+    int cipher_prompt;
+    int ignore_cipher_test;
+    int switch_error;
+    int error_kind; /* 1 unknown, 2 bad command */
+    char error_switch[64];
+    char error_text[260];
+} Options;
+
 typedef struct {
     u8 *data;
     size_t size;
@@ -1013,6 +1377,8 @@ typedef struct {
     char archcomment[4096];
     int archcomment_len;
     int has_archcomment;
+    int encrypted;
+    char cipher_key[64];
 } Archive;
 
 static void archive_free(Archive *ar)
@@ -1041,6 +1407,97 @@ static int read_file_all(const char *path, Buf *out)
         if (!buf_append(out, tmp, n)) { fclose(f); return 0; }
     }
     fclose(f);
+    return 1;
+}
+
+static void imp_header_set_crc(u8 *hdr)
+{
+    wr16(hdr + 40, 0);
+    wr16(hdr + 40, crc16_buf(hdr, IMP_HEADER_SIZE));
+}
+
+static int prompt_cipher_key_line(char *out, int *outlen, int new_key,
+                                  const char *path, int show_enciphered)
+{
+    char line[512];
+    if (show_enciphered) {
+        printf("Archive \"%s\" is enciphered.\n", path);
+        fflush(stdout);
+    }
+    for (;;) {
+        size_t l;
+        printf("%s", new_key ? "Enter new cipher key: " : "Enter cipher key: ");
+        fflush(stdout);
+        if (!fgets(line, sizeof(line), stdin)) return 0;
+        l = strlen(line);
+        while (l > 0 && (line[l - 1] == '\n' || line[l - 1] == '\r'))
+            line[--l] = 0;
+        if (l > 56) {
+            printf("Cipher key limited to 56 bytes.\n");
+            fflush(stdout);
+            continue;
+        }
+        if (l == 0) continue;
+        memcpy(out, line, l + 1);
+        *outlen = (int)l;
+        return 1;
+    }
+}
+
+static int resolve_new_cipher_key(Options *o, const char *path)
+{
+    if (o->cipher_key_set) return 1;
+    if (!prompt_cipher_key_line(o->cipher_key, &o->cipher_key_len, 1,
+                                path, 0))
+        return 0;
+    o->cipher_key_set = 1;
+    return 1;
+}
+
+static int encrypt_archive_buffer(Buf *b, const char *key, int keylen)
+{
+    size_t logical = b->len;
+    size_t tail, pad;
+    if (logical < IMP_HEADER_SIZE || keylen <= 0 || keylen > 56) return 0;
+    tail = logical - IMP_HEADER_SIZE;
+    pad = (8u - (tail & 7u)) & 7u;
+    if (pad) {
+        if (!buf_reserve(b, b->len + pad)) return 0;
+        memset(b->data + b->len, 0, pad);
+        b->len += pad;
+    }
+    wr32(b->data + 20, (u32)logical);
+    wr16(b->data + 38, (u16)(rd16(b->data + 38) | HFLAG_BLOWFISH));
+    imp_header_set_crc(b->data);
+    blowfish_crypt_buffer((const u8 *)key, (size_t)keylen,
+                          b->data + IMP_HEADER_SIZE,
+                          b->len - IMP_HEADER_SIZE, 0, 0);
+    return 1;
+}
+
+static int encrypted_payload_looks_valid(const u8 *b, size_t sz,
+                                         size_t exe_off)
+{
+    const u8 *hdr = b + exe_off;
+    size_t base_sz = sz - exe_off;
+    u32 diroff, dirs, cmoff, len;
+    if (base_sz < IMP_HEADER_SIZE) return 0;
+    diroff = rd32(hdr + 4);
+    dirs = rd32(hdr + 8);
+    cmoff = rd32(hdr + 16);
+    len = rd32(hdr + 20);
+    if (len < IMP_HEADER_SIZE || (size_t)len > base_sz) return 0;
+    if (dirs) {
+        if ((size_t)diroff + 6 > base_sz) return 0;
+        if (memcmp(b + exe_off + diroff, "IMPDE\0", 6) != 0) return 0;
+    } else if (cmoff) {
+        u16 clen, ccrc;
+        if ((size_t)cmoff + 4 > base_sz) return 0;
+        clen = rd16(b + exe_off + cmoff);
+        ccrc = rd16(b + exe_off + cmoff + 2);
+        if (clen > 4095 || (size_t)cmoff + 4 + clen > base_sz) return 0;
+        if (crc16_buf(b + exe_off + cmoff + 4, clen) != ccrc) return 0;
+    }
     return 1;
 }
 
@@ -1116,8 +1573,8 @@ static int dir_stream_get(DirStream *ds, u8 *dst, size_t n)
     return 0;
 }
 
-static int parse_archive(Archive *ar, const char *path, char *errmsg,
-                         size_t errmsg_sz)
+static int parse_archive(Archive *ar, const char *path, Options *o,
+                         char *errmsg, size_t errmsg_sz)
 {
     Buf file;
     size_t exe_off = 0;
@@ -1243,6 +1700,106 @@ static int parse_archive(Archive *ar, const char *path, char *errmsg,
             exe_off = 0;
             memcpy(ar->hdr, b, IMP_HEADER_SIZE);
         }
+    }
+    /* encrypted archive: decipher the encrypted payload */
+    if (rd16(b + exe_off + 38) & HFLAG_BLOWFISH) {
+        size_t tail_start = exe_off + IMP_HEADER_SIZE;
+        size_t tail_len = sz - tail_start;
+        size_t crypt_start = tail_start;
+        size_t crypt_len = tail_len;
+        int data_only = 0;
+        u8 *ct;
+        int supplied_key = 0;
+        if (!o) {
+            buf_free(&file);
+            return EIMP_NOCIPHER;
+        }
+        {
+            u32 rawdir = rd32(b + exe_off + 4);
+            u32 rawentries = rd32(b + exe_off + 8);
+            if (rawentries > 0 && rawdir >= IMP_HEADER_SIZE &&
+                exe_off + (size_t)rawdir + 6 <= sz &&
+                memcmp(b + exe_off + rawdir, "IMPDE\0", 6) == 0) {
+                data_only = 1;
+                crypt_len = (size_t)rawdir - IMP_HEADER_SIZE;
+                if (crypt_len > tail_len) crypt_len = tail_len;
+            }
+        }
+        if (!data_only && (tail_len & 7u)) {
+            buf_free(&file);
+            return -1000;
+        }
+        ct = (u8 *)malloc(crypt_len ? crypt_len : 1);
+        if (!ct) {
+            buf_free(&file);
+            return EIMP_OUTOFMEMORY;
+        }
+        memcpy(ct, b + crypt_start, crypt_len);
+        if (o->cipher_key_set) {
+            supplied_key = 1;
+        } else {
+            if (!prompt_cipher_key_line(o->cipher_key, &o->cipher_key_len,
+                                        0, path, 1)) {
+                free(ct);
+                buf_free(&file);
+                return -18;
+            }
+            o->cipher_key_set = 1;
+        }
+        for (;;) {
+            int ok = 0;
+            int mode;
+            int klen = (int)strlen(o->cipher_key);
+            for (mode = 0; mode < 4 && !ok; mode++) {
+                memcpy(b + crypt_start, ct, crypt_len);
+                blowfish_crypt_buffer((const u8 *)o->cipher_key,
+                                      (size_t)klen, b + crypt_start, crypt_len,
+                                      1, mode);
+                if (data_only) {
+                    u32 dcsize = rd32(b + exe_off + 24);
+                    if (dcsize == 0 ||
+                        (exe_off + IMP_HEADER_SIZE + 6 <= sz &&
+                         memcmp(b + exe_off + IMP_HEADER_SIZE,
+                                "IMPLH\0", 6) == 0))
+                        ok = 1;
+                } else if (encrypted_payload_looks_valid(b, sz, exe_off)) {
+                    ok = 1;
+                }
+                if (ok) break;
+            }
+            if (ok) {
+                u32 hlen = rd32(b + exe_off + 20);
+                size_t logical_len = exe_off + (size_t)hlen;
+                if (hlen >= IMP_HEADER_SIZE && logical_len <= sz) {
+                    file.len = logical_len;
+                    sz = file.len;
+                }
+                wr16(b + exe_off + 38,
+                     (u16)(rd16(b + exe_off + 38) & ~HFLAG_BLOWFISH));
+                imp_header_set_crc(b + exe_off);
+                memcpy(ar->hdr, b + exe_off, IMP_HEADER_SIZE);
+                ar->encrypted = 1;
+                strncpy(ar->cipher_key, o->cipher_key,
+                        sizeof(ar->cipher_key) - 1);
+                ar->cipher_key[sizeof(ar->cipher_key) - 1] = 0;
+                break;
+            }
+            if (supplied_key) {
+                free(ct);
+                buf_free(&file);
+                return -18;
+            }
+            printf("Cipher key is incorrect.\n");
+            fflush(stdout);
+            if (!prompt_cipher_key_line(o->cipher_key, &o->cipher_key_len,
+                                        0, path, 0)) {
+                free(ct);
+                buf_free(&file);
+                return -18;
+            }
+        }
+        free(ct);
+        b = file.data;
     }
     ar->data = b;
     ar->size = sz;
@@ -2435,73 +2992,6 @@ static int src_list_add(SrcList *l, const char *name, const char *stored,
     return 1;
 }
 
-/* command options */
-typedef struct {
-    int command;           /* 0=a,1=f,2=u,3=d,4=e,5=l/v,6=r,9=c,11=j,12=?,13=t,10=b */
-    int verbose;           /* v command */
-    int algorithm;         /* 0 store,1 LZ,2 BWT */
-    int alg_set;
-    int level;             /* 0,1,2 */
-    int multimedia;
-    int yes;               /* -y */
-    int yes_readonly;
-    int no_query;          /* default? */
-    int query;             /* -q */
-    int query_none;        /* nOne answer to query */
-    int recurse;           /* -r */
-    int recurse_wild_only; /* -rw */
-    int no_progress;       /* -g */
-    int store_mode;        /* byte 42A5EB etc: -p- no path */
-    int p_nopath;          /* -p- */
-    int p_full;            /* -pf */
-    int p_rel;             /* -pl */
-    char p_trunc[MAX_PATH_LEN];
-    int p_trunc_set;
-    int outpath_set;
-    char outpath[MAX_PATH_LEN];
-    int unit_set;
-    u32 unit_size;
-    int block_set;
-    u32 block_size;
-    int volume_mode;
-    u32 volume_size;
-    int volume_prompt;
-    int volume_start;
-    int sort_mode;         /* -s sort for list/comment */
-    int sort_reverse;
-    u32 date_from;         /* packed FAT date<<16|time lower bound */
-    u32 date_to;           /* upper bound exclusive */
-    int date_from_set, date_to_set;
-    u32 attr_include;
-    u32 attr_exclude;
-    int archive_ts;        /* -ts */
-    int delete_after;      /* -d */
-    int new_only;          /* -n */
-    int freshen_extract;   /* -f */
-    int archive_bit;       /* -b: 0/1/2 unset/clear/set */
-    int comment_mode;      /* -c: 0=off,1=new,2=updated,3=all ; -c- off */
-    int arch_comment_mode; /* -i: 0 none,1 prompt,2 file,3 delete */
-    int arch_comment_file_set;
-    char arch_comment_file[MAX_PATH_LEN];
-    int recovery;          /* -e */
-    char workdir[MAX_PATH_LEN];
-    int workdir_set;
-    int use_workdir;
-    char listfile[MAX_PATH_LEN]; /* -l output filename */
-    int listfile_set;
-    int list_stdout;
-    char *exclude[256];
-    int nexclude;
-    char *include[256];
-    int ninclude;
-    int include_from_listfile;
-    u32 block_mem;         /* original dword_43127C not needed */
-    char archive_path[MAX_PATH_LEN];
-    int switch_error;
-    int error_kind; /* 1 unknown, 2 bad command */
-    char error_switch[64];
-    char error_text[260];
-} Options;
 
 /* wildcard match with '*' and '?' not crossing path separators */
 static int wild_match_path(const char *pat, const char *str)
@@ -3280,10 +3770,6 @@ static int cmd_list(Archive *ar, Options *o, char **args, int nargs)
     u32 *order = NULL;
     u32 norder = 0;
 
-    if (ar->flags & HFLAG_BLOWFISH) {
-        fprintf(stderr, "Deciphering not supported in this version of IMP.\n");
-        return RET_OPENERR;
-    }
     if (!ar->nentries) {
         printf("Archive \"%s\" contains no files.\n", o->archive_path);
         return RET_DAMAGED; /* original RET_DAMAGED? dword_42A615=3; RET_* 3 */
@@ -3420,10 +3906,6 @@ static int cmd_extract(Archive *ar, Options *o, char **args, int nargs)
     u32 i;
     int matched = 0;
     int errors = 0;
-    if (ar->flags & HFLAG_BLOWFISH) {
-        fprintf(stderr, "Deciphering not supported in this version of IMP.\n");
-        return RET_OPENERR;
-    }
     printf("Searching archive \"%s\"\n", o->archive_path);
     if (ar->has_archcomment) printf("\n%s\n", ar->archcomment);
     for (i = 0; i < ar->nentries; i++) {
@@ -3561,10 +4043,6 @@ static int cmd_test(Archive *ar, Options *o)
     u32 i;
     int errors = 0;
     int matched = 0;
-    if (ar->flags & HFLAG_BLOWFISH) {
-        fprintf(stderr, "Deciphering not supported in this version of IMP.\n");
-        return RET_OPENERR;
-    }
     printf("Testing archive \"%s\"\n", o->archive_path);
     for (i = 0; i < ar->nentries; i++) {
         DirEntry *de = &ar->entries[i];
@@ -4103,6 +4581,18 @@ static int write_archive_output(const char *path, const Buf *b, Options *o)
     return 1;
 }
 
+static int write_archive_final(const char *path, Buf *b, Options *o,
+                               int encrypt)
+{
+    if (encrypt) {
+        if (!o || !o->cipher_key_set) return 0;
+        if (!encrypt_archive_buffer(b, o->cipher_key,
+                                    (int)strlen(o->cipher_key)))
+            return 0;
+    }
+    return write_archive_output(path, b, o);
+}
+
 static int cmd_delete(Archive *ar, Options *o)
 {
     OutList list;
@@ -4172,7 +4662,7 @@ static int cmd_delete(Archive *ar, Options *o)
         out_list_free(&list);
         return RET_OUTOFMEMORY;
     }
-    if (!write_archive_output(o->archive_path, &out, o)) {
+    if (!write_archive_final(o->archive_path, &out, o, ar->encrypted)) {
         fprintf(stderr, "Cannot write \"%s\"\n", o->archive_path);
         buf_free(&out); out_list_free(&list);
         return RET_IO;
@@ -4240,7 +4730,7 @@ static int cmd_join(Archive *ar, Options *o)
     wr16(hdr + 40, 0);
     wr16(hdr + 40, crc16_buf(hdr, IMP_HEADER_SIZE));
     memcpy(out.data, hdr, IMP_HEADER_SIZE);
-    if (!write_archive_file(dest, &out)) {
+    if (!write_archive_final(dest, &out, o, ar->encrypted)) {
         fprintf(stderr, "Cannot create \"%s\"\n", dest);
         buf_free(&out);
         return RET_IO;
@@ -4267,7 +4757,7 @@ static int cmd_rebuild(Archive *ar, Options *o)
         out_list_free(&list);
         return RET_OUTOFMEMORY;
     }
-    if (!write_archive_output(o->archive_path, &out, o)) {
+    if (!write_archive_final(o->archive_path, &out, o, ar->encrypted)) {
         fprintf(stderr, "Cannot write \"%s\"\n", o->archive_path);
         buf_free(&out); out_list_free(&list);
         return RET_IO;
@@ -4389,7 +4879,7 @@ static int cmd_comment(Archive *ar, Options *o)
         out_list_free(&list);
         return RET_OUTOFMEMORY;
     }
-    if (!write_archive_output(o->archive_path, &out, o)) {
+    if (!write_archive_final(o->archive_path, &out, o, ar->encrypted)) {
         fprintf(stderr, "Cannot write \"%s\"\n", o->archive_path);
         buf_free(&out); out_list_free(&list);
         return RET_IO;
@@ -4417,22 +4907,16 @@ static u32 recovery_block_size(u32 oldsize)
     return i;
 }
 
-static int add_recovery_data(const char *path, Archive *ar)
+static int append_recovery_data(Buf *b, size_t exe_off)
 {
-    Buf b;
-    FILE *f;
-    size_t exe_off;
     u32 oldlen, block_size, group_sectors, num_sectors;
     u32 i;
     u8 *parity = NULL;
     u8 *crcs = NULL;
     u8 *rec = NULL;
     size_t rec_len;
-    memset(&b, 0, sizeof(b));
-    if (!read_file_all(path, &b)) return 0;
-    exe_off = ar->exe_off;
-    if (b.len < exe_off + IMP_HEADER_SIZE) { buf_free(&b); return 0; }
-    oldlen = (u32)(b.len - exe_off);
+    if (!b || b->len < exe_off + IMP_HEADER_SIZE) return 0;
+    oldlen = (u32)(b->len - exe_off);
     block_size = recovery_block_size(oldlen);
     group_sectors = block_size / 512u;
     if (!group_sectors) group_sectors = 1;
@@ -4442,22 +4926,23 @@ static int add_recovery_data(const char *path, Archive *ar)
     rec_len = 16 + block_size + (size_t)num_sectors * 2;
     rec = (u8 *)malloc(rec_len);
     if (!parity || !crcs || !rec) {
-        free(parity); free(crcs); free(rec); buf_free(&b);
+        free(parity); free(crcs); free(rec);
         return 0;
     }
     /* update header first, then compute parity over the updated archive */
-    wr32(b.data + exe_off + 12, oldlen);
-    wr32(b.data + exe_off + 20, (u32)(oldlen + rec_len));
-    wr16(b.data + exe_off + 40, 0);
-    wr16(b.data + exe_off + 40, crc16_buf(b.data + exe_off, IMP_HEADER_SIZE));
+    wr32(b->data + exe_off + 12, oldlen);
+    wr32(b->data + exe_off + 20, (u32)(oldlen + rec_len));
+    wr16(b->data + exe_off + 40, 0);
+    wr16(b->data + exe_off + 40,
+         crc16_buf(b->data + exe_off, IMP_HEADER_SIZE));
     for (i = 0; i < oldlen; i++)
-        parity[i % block_size] ^= b.data[exe_off + i];
+        parity[i % block_size] ^= b->data[exe_off + i];
     for (i = 0; i < num_sectors; i++) {
         u32 off = i * 512u;
         u32 len = oldlen - off;
         u16 c;
         if (len > 512u) len = 512u;
-        c = crc16_buf(b.data + exe_off + off, len);
+        c = crc16_buf(b->data + exe_off + off, len);
         wr16(crcs + (size_t)i * 2, c);
     }
     memset(rec, 0, rec_len);
@@ -4466,15 +4951,28 @@ static int add_recovery_data(const char *path, Archive *ar)
     wr32(rec + 12, num_sectors);
     memcpy(rec + 16, parity, block_size);
     memcpy(rec + 16 + block_size, crcs, (size_t)num_sectors * 2);
-    if (!buf_append(&b, rec, rec_len)) {
-        free(parity); free(crcs); free(rec); buf_free(&b);
+    if (!buf_append(b, rec, rec_len)) {
+        free(parity); free(crcs); free(rec);
         return 0;
     }
+    free(parity); free(crcs); free(rec);
+    return 1;
+}
+
+static int add_recovery_data(const char *path, Archive *ar)
+{
+    Buf b;
+    FILE *f;
+    memset(&b, 0, sizeof(b));
+    if (!read_file_all(path, &b)) return 0;
+    if (!append_recovery_data(&b, ar->exe_off)) { buf_free(&b); return 0; }
     f = fopen(path, "wb");
-    if (!f) { free(parity); free(crcs); free(rec); buf_free(&b); return 0; }
-    fwrite(b.data, 1, b.len, f);
+    if (!f) { buf_free(&b); return 0; }
+    if (b.len && fwrite(b.data, 1, b.len, f) != b.len) {
+        fclose(f); buf_free(&b); return 0;
+    }
     fclose(f);
-    free(parity); free(crcs); free(rec); buf_free(&b);
+    buf_free(&b);
     return 1;
 }
 
@@ -4683,8 +5181,49 @@ static int try_repair_without_header(const char *path, Options *o)
     return repair_recovery_data(path, &fake, o);
 }
 
+static int cmd_encipher(Archive *ar, Options *o)
+{
+    Buf out;
+    int encrypt;
+    if (ar->flags & HFLAG_MULTIVOL) {
+        fprintf(stderr, "Error #51: Modification of multiple volume archives currently not supported.\n");
+        return 2;
+    }
+    if (o->delete_after) {
+        if (!ar->encrypted) {
+            printf("Archive is not enciphered, \"-k\" switch ignored.\n");
+            return 0;
+        }
+        printf("Deciphering archive \"%s\"\n", o->archive_path);
+        encrypt = 0;
+    } else {
+        if (ar->encrypted) {
+            printf("Archive \"%s\" is enciphered.\n", o->archive_path);
+            return 2;
+        }
+        if (!o->cipher_key_set) {
+            if (!resolve_new_cipher_key(o, o->archive_path)) return 2;
+        }
+        printf("Enciphering archive \"%s\"\n", o->archive_path);
+        encrypt = 1;
+    }
+    memset(&out, 0, sizeof(out));
+    if (!buf_append(&out, ar->data, ar->size)) return RET_OUTOFMEMORY;
+    if (!write_archive_final(o->archive_path, &out, o, encrypt)) {
+        fprintf(stderr, "Cannot write \"%s\"\n", o->archive_path);
+        buf_free(&out);
+        return RET_IO;
+    }
+    buf_free(&out);
+    return 0;
+}
+
 static int cmd_recovery(Archive *ar, Options *o)
 {
+    if (ar->encrypted) {
+        fprintf(stderr, "Error recovery operations are not supported on enciphered archives.\n");
+        return 2;
+    }
     if (o->recovery) {
         if (ar->ecoffset) {
             printf("Archive \"%s\" already has error recovery data.\n",
@@ -4729,6 +5268,7 @@ static int cmd_add(Archive *ar, Options *o, int archive_exists,
     Buf out;
     int processed = 0;
     int nfound = 0;
+    int encrypt_out = 0;
     char *procflags = NULL;
 
     memset(&list, 0, sizeof(list));
@@ -4755,13 +5295,18 @@ static int cmd_add(Archive *ar, Options *o, int archive_exists,
 
     if (archive_exists) {
         printf("Updating archive \"%s\"\n", o->archive_path);
-        if (ar->flags & HFLAG_BLOWFISH) {
-            fprintf(stderr, "Deciphering not supported in this version of IMP.\n");
-            return RET_OPENERR;
-        }
         if (ar->flags & HFLAG_MULTIVOL) {
             fprintf(stderr, "Error #51: Modification of multiple volume archives currently not supported.\n");
             return 2;
+        }
+        if (ar->encrypted) {
+            encrypt_out = 1;
+        } else if (o->cipher_key_set || o->cipher_prompt) {
+            printf("Archive is not enciphered, \"-k\" switch ignored.\n");
+            o->cipher_key_set = 0;
+            o->cipher_prompt = 0;
+            o->cipher_key[0] = 0;
+            o->cipher_key_len = 0;
         }
         r = archive_to_outlist(ar, &list);
         if (r < 0) { out_list_free(&list); print_error_code(r, o->archive_path, ""); return 1; }
@@ -4880,28 +5425,35 @@ static int cmd_add(Archive *ar, Options *o, int archive_exists,
         out_list_free(&list);
         return 3;
     }
+    if (!archive_exists && (o->cipher_key_set || o->cipher_prompt)) {
+        if (!o->cipher_key_set) {
+            if (!resolve_new_cipher_key(o, o->archive_path)) {
+                src_list_free(&srcs); out_list_free(&list);
+                return 2;
+            }
+        }
+        encrypt_out = 1;
+    }
     if (!build_archive(&list, o, have_comment ? archcomment : NULL,
                        archcomment_len, &out)) {
         src_list_free(&srcs); out_list_free(&list);
         return RET_OUTOFMEMORY;
     }
-    if (!write_archive_output(o->archive_path, &out, o)) {
-        fprintf(stderr, "Cannot create \"%s\"\n", o->archive_path);
-        buf_free(&out); src_list_free(&srcs); out_list_free(&list);
-        return RET_IO;
-    }
     if (o->recovery) {
-        if (ar && ar->ecoffset) {
+        if (archive_exists && ar->ecoffset) {
             printf("Archive \"%s\" already has error recovery data.\n",
                    o->archive_path);
         } else {
-            Archive tmp_ar;
-            int pr = parse_archive(&tmp_ar, o->archive_path, NULL, 0);
-            if (pr == 0) {
-                add_recovery_data(o->archive_path, &tmp_ar);
-                archive_free(&tmp_ar);
+            if (!append_recovery_data(&out, 0)) {
+                buf_free(&out); src_list_free(&srcs); out_list_free(&list);
+                return RET_IO;
             }
         }
+    }
+    if (!write_archive_final(o->archive_path, &out, o, encrypt_out)) {
+        fprintf(stderr, "Cannot create \"%s\"\n", o->archive_path);
+        buf_free(&out); src_list_free(&srcs); out_list_free(&list);
+        return RET_IO;
     }
     if (o->archive_ts) {
         DirEntry tsde;
@@ -5008,6 +5560,12 @@ static void print_error_code(int code, const char *path, const char *arg)
     case EIMP_OUTOFMEMORY:
         fprintf(stderr, "Error #2: Out of memory.\n");
         break;
+    case -18:
+        fprintf(stderr, "Error #18: Cipher key is incorrect.\n");
+        break;
+    case EIMP_NOCIPHER:
+        fprintf(stderr, "Deciphering not supported in this version of IMP.\n");
+        break;
     case -33:
         fprintf(stderr, "Error #? : This archive requires a newer version of IMP.\n");
         break;
@@ -5019,7 +5577,7 @@ static void print_error_code(int code, const char *path, const char *arg)
 
 static int archive_parse_or_report(Archive *ar, const char *path)
 {
-    int r = parse_archive(ar, path, NULL, 0);
+    int r = parse_archive(ar, path, NULL, NULL, 0);
     if (r < 0) {
         if (r == -100) print_error_code(-100, path, NULL);
         else if (r == -1000 || r == -13) print_error_code(-1000, path, NULL);
@@ -5149,6 +5707,7 @@ static const char *usage_text1 =
 "  d  Delete files                   t  Test archive\n"
 "  e  Extract files                  u  Update archive\n"
 "  f  Freshen files                  v  List archive contents verbosely\n"
+"  k  Encipher/decipher archive\n"
 "\n"
 " Switches\n"
 "  -0  Store without compression      -pf Store full path names\n"
@@ -5157,6 +5716,7 @@ static const char *usage_text1 =
 "  -g  No progress monitor            -r  Recurse subdirectories\n"
 "  -i  Specify archive comment        -ts Set archive time stamp\n"
 "  -j  Do not test cipher key         -v[size]  Span multiple volumes\n"
+"  -k<key>  Cipher key (up to 56 bytes; -k prompts)\n"
 "  -m<1/2/3>  Level 1,2,3 (-1 only)   -vp Always prompt for next volume\n"
 "  -mm Multimedia filter              -vs[n]  Start from volume n\n"
 "  -n  New files only                 -x<filename>  Exclude files\n"
@@ -5231,6 +5791,7 @@ static const char *command_switch_name(int c, int verbose)
     case 10: return "b";
     case 11: return "j";
     case 13: return "t";
+    case 14: return "k";
     default: return "?";
     }
 }
@@ -5376,7 +5937,29 @@ static int parse_switches(int argc, char **argv, Options *o)
                 }
                 break;
             case 'j':
-                if (*p == '-') p++;
+                if (*p == '-') { o->ignore_cipher_test = 0; p++; }
+                else o->ignore_cipher_test = 1;
+                break;
+            case 'k':
+                if (*p == '-') {
+                    o->cipher_key_set = 0;
+                    o->cipher_prompt = 0;
+                    o->cipher_key[0] = 0;
+                    o->cipher_key_len = 0;
+                    p++;
+                    break;
+                }
+                if (*p) {
+                    size_t kl = strlen(p);
+                    if (kl > 56) { o->error_kind = 4; return 0; }
+                    memcpy(o->cipher_key, p, kl + 1);
+                    o->cipher_key_len = (int)kl;
+                    o->cipher_key_set = 1;
+                    o->cipher_prompt = 0;
+                    p += kl;
+                } else {
+                    o->cipher_prompt = 1;
+                }
                 break;
             case 'l':
                 if (*p == 0) { o->list_stdout = 1; break; }
@@ -5653,6 +6236,7 @@ int main(int argc, char **argv)
             case 'j': o.command = 11; break;
             case 't': o.command = 13; break;
             case 'b': o.command = 10; break;
+            case 'k': o.command = 14; break;
             default: o.command = 0; break;
             }
         }
@@ -5664,6 +6248,8 @@ int main(int argc, char **argv)
             fprintf(stderr, "Error #2: Unknown switch \"%s\"\n", o.error_switch);
         else if (o.error_kind == 3)
             fprintf(stderr, "Error #5: Invalid date \"%s\"\n", o.error_text);
+        else if (o.error_kind == 4)
+            fprintf(stderr, "Error #46: Cipher key limited to 56 bytes.\n");
         else
             fprintf(stderr, "Error #3: Cannot use switch \"%s\" with command \"%s\"\n",
                     o.error_switch, command_switch_name(o.command, o.verbose));
@@ -5735,8 +6321,9 @@ int main(int argc, char **argv)
         if (tf) fclose(tf);
         memset(&ar, 0, sizeof(ar));
         if (exists) {
-            int pr = parse_archive(&ar, o.archive_path, NULL, 0);
+            int pr = parse_archive(&ar, o.archive_path, &o, NULL, 0);
             if (pr < 0) {
+                if (pr == -18) { fprintf(stderr, "Error #18: Cipher key is incorrect.\n"); free(file_args); return 2; }
                 if (pr == -100) { print_error_code(-100, o.archive_path, NULL); free(file_args); return 7; }
                 if (pr == EIMP_NOT_IMP) {
                     fprintf(stderr, "Error #32: File \"%s\" is not an IMP archive, or is corrupted.\n",
@@ -5763,8 +6350,8 @@ int main(int argc, char **argv)
 
     if (o.command == 3 || o.command == 4 || o.command == 5 ||
         o.command == 6 || o.command == 9 || o.command == 10 ||
-        o.command == 11 || o.command == 13) {
-        int r = parse_archive(&ar, o.archive_path, NULL, 0);
+        o.command == 11 || o.command == 13 || o.command == 14) {
+        int r = parse_archive(&ar, o.archive_path, &o, NULL, 0);
         if (r < 0) {
             if (r == -201) {
                 fprintf(stderr, "This is a multi-volume archive. Please start with the last disk.\n");
@@ -5781,6 +6368,7 @@ int main(int argc, char **argv)
                 int rr = try_repair_without_header(o.archive_path, &o);
                 if (rr >= 0) { free(file_args); return rr; }
             }
+            if (r == -18) { fprintf(stderr, "Error #18: Cipher key is incorrect.\n"); free(file_args); return 2; }
             if (r == -100) { print_error_code(-100, o.archive_path, NULL); free(file_args); return 7; }
             if (r == EIMP_NOT_IMP) { print_error_code(r, o.archive_path, NULL); free(file_args); return 6; }
             if (r == -1000 || r == -13) { print_error_code(-1000, o.archive_path, NULL); free(file_args); return 5; }
@@ -5789,6 +6377,14 @@ int main(int argc, char **argv)
             return 5;
         }
         have_ar = 1;
+        if (!ar.encrypted && (o.cipher_key_set || o.cipher_prompt) &&
+            o.command != 14) {
+            printf("Archive is not enciphered, \"-k\" switch ignored.\n");
+            o.cipher_key_set = 0;
+            o.cipher_prompt = 0;
+            o.cipher_key[0] = 0;
+            o.cipher_key_len = 0;
+        }
         if (o.command == 5) {
             ret = cmd_list(&ar, &o, file_args, nfile_args);
         } else if (o.command == 4) {
@@ -5806,6 +6402,8 @@ int main(int argc, char **argv)
             ret = cmd_recovery(&ar, &o);
         } else if (o.command == 11) {
             ret = cmd_join(&ar, &o);
+        } else if (o.command == 14) {
+            ret = cmd_encipher(&ar, &o);
         }
         if (have_ar) archive_free(&ar);
         free(file_args);

@@ -372,3 +372,41 @@ directory record, central directory entries, and local headers, and supports:
 - Entry include/exclude/path/output handling compatible with IMP extraction
 - Error reporting for encrypted entries, unsupported methods, and PKZIP
   versions above 2.0
+
+## 14. Blowfish Encryption
+
+Header flag bit 4 (`HFLAG_BLOWFISH`) marks an enciphered archive. The 42-byte
+archive header itself remains plaintext so that offsets and flags can be read
+before a key is available.
+
+In archives written by this reconstruction, the bytes after the header are
+encrypted as one stream using standard Blowfish (16 rounds, 56-byte / 448-bit
+maximum key) in CBC mode with an all-zero IV and big-endian 32-bit halves.
+The plaintext tail is zero-padded to the next 8-byte boundary; the padding is
+stored after the logical end of the archive. The header `length` field keeps the
+logical archive length (without padding), while `diroffset`, `csize`,
+`cmoffset`, and `ecoffset` remain plaintext offsets into the decrypted stream.
+The directory, archive comments, and any error-recovery record are encrypted
+along with the compressed data.
+
+For reading, the decryptor also tries ECB and little-endian block variants. If
+the directory at `diroffset` is already plaintext (`"IMPDE\0"`), it treats the
+archive as using data-only encryption covering bytes 42 through `diroffset`.
+After decryption the directory signature (or the archive comment CRC when there
+is no directory) is used to verify the key.
+
+Multi-volume archives are encrypted as the logical single-file archive before
+splitting, so the volume concatenation described in section 12 still produces
+the encrypted stream. Joining preserves the encryption flag and requires the
+key; `k -d` clears the flag and writes the decrypted archive.
+
+Command-line operations:
+
+- `-k<key>` supplies a cipher key (up to 56 bytes); bare `-k` prompts for one.
+- `a` with `-k` creates an enciphered archive; updating an enciphered archive
+  requires its key and re-encrypts the result. Supplying `-k` for an existing
+  unenciphered archive prints the ignored-switch notice.
+- `l`, `v`, `e`, `t`, `d`, `b`, `c`, and `j` prompt for a key when opening an
+  enciphered archive if `-k` was not supplied.
+- `k -k<key> archive` enciphers a plain archive.
+- `k -d -k<key> archive` deciphers an enciphered archive.
