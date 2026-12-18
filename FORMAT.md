@@ -318,7 +318,49 @@ This reconstruction implements adding, removing, validating, and repairing this
 recovery data, including recovery when the 42-byte archive header itself is
 damaged.
 
-## 11. ZIP Support
+## 12. Multi-Volume Archives
+
+When the `-v` volume size option is used and the resulting archive exceeds that
+size, IMP splits the archive into multiple volume files. The last volume keeps
+the normal archive name (for example `a.imp`); earlier volumes use suffixes:
+
+```text
+a.i01, a.i02, ... a.i99, a.100, ...
+```
+
+The last volume contains the archive header, the tail of the compressed data,
+and the directory (and comment/recovery tail if present). Its header has:
+
+- `flags` with `HFLAG_MULTIVOL | HFLAG_LASTVOL` (3)
+- `disk` and `dirdisk` set to the last volume index (zero-based)
+- `length` equal to the last volume file size
+- `csize` equal to the total compressed data size across all volumes
+- `diroffset` relative to the start of the last volume file
+- a shared nonzero `mvsig` value
+
+Each earlier volume file is:
+
+```text
+42-byte IMP volume header + data chunk
+```
+
+Its header has the IMP signature, the shared `mvsig`, `disk` equal to its
+zero-based volume index, `flags = HFLAG_MULTIVOL` (1), zero directory/length
+fields, and a valid header CRC. Its data chunk is up to `volumeSize - 42`
+bytes.
+
+The logical single-file archive is reconstructed by concatenating the last
+volume header, the data chunks from volumes 0 through N-2 with their 42-byte
+headers removed, and the last volume's data bytes from offset 42 through
+`diroffset`, followed by the tail from `diroffset` to end of file. Directory
+`fpos` values are offsets in this logical archive.
+
+The `j` (join) command reconstructs this logical archive and writes it as a
+single-file archive with the same base name in the current directory, clearing
+`mvsig`, `disk`, `dirdisk`, and the multi-volume flags and recomputing the
+header CRC.
+
+## 13. ZIP Support
 
 For extraction of `.zip` files, IMP also accepts standard PKZIP archives rather
 than treating them as IMP. The reconstruction reads the end-of-central-

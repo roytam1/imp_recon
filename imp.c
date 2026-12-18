@@ -32,6 +32,7 @@ typedef signed int s32;
 typedef unsigned long ulong;
 
 static void print_error_code(int code, const char *path, const char *arg);
+static void archive_volume_path(const char *path, u32 volnum, char *out);
 
 #define MAX_PATH_LEN 260
 #define MAX_FILECOMMENT 78
@@ -1176,6 +1177,73 @@ static int parse_archive(Archive *ar, const char *path, char *errmsg,
             return -1000; /* damaged */
         }
     }
+    /* multi-volume archive: synthesize the logical single-file archive */
+    {
+        u16 hflags = rd16(ar->hdr + 38);
+        if (hflags & HFLAG_MULTIVOL) {
+            u32 lastdisk, hdiroff, hcsize, hcmoff, hecoff;
+            Buf virt;
+            size_t prev_sum = 0;
+            u32 d;
+            if (!(hflags & HFLAG_LASTVOL)) {
+                buf_free(&file);
+                return -201;
+            }
+            lastdisk = rd16(ar->hdr + 30);
+            hdiroff = rd32(ar->hdr + 4);
+            hcsize = rd32(ar->hdr + 24);
+            hcmoff = rd32(ar->hdr + 16);
+            hecoff = rd32(ar->hdr + 12);
+            if (hdiroff < IMP_HEADER_SIZE ||
+                exe_off + (size_t)hdiroff > sz ||
+                lastdisk > 999u) {
+                buf_free(&file);
+                return -1000;
+            }
+            memset(&virt, 0, sizeof(virt));
+            if (!buf_append(&virt, b + exe_off, IMP_HEADER_SIZE)) {
+                buf_free(&virt); buf_free(&file); return EIMP_OUTOFMEMORY;
+            }
+            for (d = 0; d < lastdisk; d++) {
+                char vp[MAX_PATH_LEN];
+                Buf vb;
+                memset(&vb, 0, sizeof(vb));
+                archive_volume_path(path, d + 1u, vp);
+                if (!read_file_all(vp, &vb) || vb.len < IMP_HEADER_SIZE ||
+                    rd32(vb.data) != IMP_SIG) {
+                    buf_free(&vb); buf_free(&virt); buf_free(&file);
+                    return -202;
+                }
+                if (!buf_append(&virt, vb.data + IMP_HEADER_SIZE,
+                                vb.len - IMP_HEADER_SIZE)) {
+                    buf_free(&vb); buf_free(&virt); buf_free(&file);
+                    return EIMP_OUTOFMEMORY;
+                }
+                prev_sum += vb.len - IMP_HEADER_SIZE;
+                buf_free(&vb);
+            }
+            if (!buf_append(&virt, b + exe_off + IMP_HEADER_SIZE,
+                            hdiroff - IMP_HEADER_SIZE) ||
+                !buf_append(&virt, b + exe_off + hdiroff,
+                            sz - exe_off - hdiroff)) {
+                buf_free(&virt); buf_free(&file); return EIMP_OUTOFMEMORY;
+            }
+            /* update logical header offsets */
+            wr32(virt.data + 4, (u32)(hdiroff + prev_sum));
+            if (hcmoff) wr32(virt.data + 16, (u32)(hcmoff + prev_sum));
+            if (hecoff) wr32(virt.data + 12, (u32)(hecoff + prev_sum));
+            wr32(virt.data + 20, (u32)virt.len);
+            wr16(virt.data + 40, 0);
+            wr16(virt.data + 40, crc16_buf(virt.data, IMP_HEADER_SIZE));
+            (void)hcsize;
+            buf_free(&file);
+            file = virt;
+            b = file.data;
+            sz = file.len;
+            exe_off = 0;
+            memcpy(ar->hdr, b, IMP_HEADER_SIZE);
+        }
+    }
     ar->data = b;
     ar->size = sz;
     ar->exe_off = exe_off;
@@ -2151,6 +2219,28 @@ static const char *base_name(const char *p)
     return last;
 }
 
+static void archive_base_noext(const char *path, char *out)
+{
+    char *bn;
+    char *dot;
+    strncpy(out, path, MAX_PATH_LEN - 1);
+    out[MAX_PATH_LEN - 1] = 0;
+    normalize_slashes(out);
+    bn = (char *)base_name(out);
+    dot = strrchr(bn, '.');
+    if (dot) *dot = 0;
+}
+
+static void archive_volume_path(const char *path, u32 volnum, char *out)
+{
+    char base[MAX_PATH_LEN];
+    archive_base_noext(path, base);
+    if (volnum <= 99u)
+        sprintf(out, "%s.i%02u", base, (unsigned)volnum);
+    else
+        sprintf(out, "%s.%03u", base, (unsigned)volnum);
+}
+
 static void dos_from_time(const struct tm *tm, u16 *date, u16 *time)
 {
     int year = tm->tm_year + 1900;
@@ -2373,6 +2463,10 @@ typedef struct {
     u32 unit_size;
     int block_set;
     u32 block_size;
+    int volume_mode;
+    u32 volume_size;
+    int volume_prompt;
+    int volume_start;
     int sort_mode;         /* -s sort for list/comment */
     int sort_reverse;
     u32 date_from;         /* packed FAT date<<16|time lower bound */
@@ -3933,6 +4027,82 @@ static int write_archive_file(const char *path, const Buf *b)
     return 1;
 }
 
+static int write_archive_output(const char *path, const Buf *b, Options *o)
+{
+    u32 volsize, cap, tail, nvol, d, mvsig;
+    u8 hdr[IMP_HEADER_SIZE];
+    if (!o->volume_mode || o->volume_size == 0 || b->len <= o->volume_size)
+        return write_archive_file(path, b);
+    volsize = o->volume_size;
+    if (volsize <= IMP_HEADER_SIZE + 1u) volsize = IMP_HEADER_SIZE + 2u;
+    cap = volsize - IMP_HEADER_SIZE;
+    tail = (u32)(b->len - IMP_HEADER_SIZE);
+    nvol = (tail + cap - 1u) / cap;
+    if (nvol < 1u) nvol = 1u;
+    if (nvol > 999u) {
+        printf("Limit of 999 volumes exceeded.\n");
+        return 0;
+    }
+#ifdef _WIN32
+    mvsig = (u32)(GetTickCount() >> 5);
+#else
+    mvsig = (u32)time(NULL);
+#endif
+    mvsig &= 0xFFFFu;
+    if (!mvsig) mvsig = 1;
+    for (d = 0; d + 1u < nvol; d++) {
+        char vp[MAX_PATH_LEN];
+        Buf vb;
+        size_t off = IMP_HEADER_SIZE + (size_t)d * cap;
+        size_t len = cap;
+        memset(&vb, 0, sizeof(vb));
+        memset(hdr, 0, sizeof(hdr));
+        wr32(hdr, IMP_SIG);
+        wr16(hdr + 28, (u16)mvsig);
+        wr16(hdr + 30, (u16)d);
+        wr16(hdr + 38, HFLAG_MULTIVOL);
+        wr16(hdr + 40, crc16_buf(hdr, IMP_HEADER_SIZE));
+        if (!buf_append(&vb, hdr, IMP_HEADER_SIZE) ||
+            !buf_append(&vb, b->data + off, len)) {
+            buf_free(&vb);
+            return 0;
+        }
+        archive_volume_path(path, d + 1u, vp);
+        if (!write_archive_file(vp, &vb)) { buf_free(&vb); return 0; }
+        buf_free(&vb);
+    }
+    {
+        size_t last_start = (size_t)(nvol - 1u) * cap;
+        size_t rem = (size_t)tail - last_start;
+        Buf lb;
+        u32 olddir, oldcm, oldec, oldflags;
+        memset(&lb, 0, sizeof(lb));
+        if (!buf_append(&lb, b->data, IMP_HEADER_SIZE) ||
+            !buf_append(&lb, b->data + IMP_HEADER_SIZE + last_start, rem)) {
+            buf_free(&lb);
+            return 0;
+        }
+        olddir = rd32(lb.data + 4);
+        oldec = rd32(lb.data + 12);
+        oldcm = rd32(lb.data + 16);
+        oldflags = rd16(lb.data + 38);
+        if (olddir >= last_start) wr32(lb.data + 4, olddir - (u32)last_start);
+        if (oldec >= last_start) wr32(lb.data + 12, oldec - (u32)last_start);
+        if (oldcm >= last_start) wr32(lb.data + 16, oldcm - (u32)last_start);
+        wr32(lb.data + 20, (u32)lb.len);
+        wr16(lb.data + 28, (u16)mvsig);
+        wr16(lb.data + 30, (u16)(nvol - 1u));
+        wr16(lb.data + 32, (u16)(nvol - 1u));
+        wr16(lb.data + 38, (u16)((oldflags & ~(HFLAG_MULTIVOL | HFLAG_LASTVOL)) |
+                                 HFLAG_MULTIVOL | HFLAG_LASTVOL));
+        wr16(lb.data + 40, 0);
+        wr16(lb.data + 40, crc16_buf(lb.data, IMP_HEADER_SIZE));
+        if (!write_archive_file(path, &lb)) { buf_free(&lb); return 0; }
+        buf_free(&lb);
+    }
+    return 1;
+}
+
 static int cmd_delete(Archive *ar, Options *o)
 {
     OutList list;
@@ -3941,6 +4111,11 @@ static int cmd_delete(Archive *ar, Options *o)
     Buf out;
     int r;
     memset(&list, 0, sizeof(list));
+    if (ar->flags & HFLAG_MULTIVOL) {
+        printf("Updating archive \"%s\"\n", o->archive_path);
+        fprintf(stderr, "Error #51: Modification of multiple volume archives currently not supported.\n");
+        return 2;
+    }
     r = archive_to_outlist(ar, &list);
     if (r < 0) { out_list_free(&list); print_error_code(r, o->archive_path, ""); return 1; }
     printf("Updating archive \"%s\"\n", o->archive_path);
@@ -3997,7 +4172,7 @@ static int cmd_delete(Archive *ar, Options *o)
         out_list_free(&list);
         return RET_OUTOFMEMORY;
     }
-    if (!write_archive_file(o->archive_path, &out)) {
+    if (!write_archive_output(o->archive_path, &out, o)) {
         fprintf(stderr, "Cannot write \"%s\"\n", o->archive_path);
         buf_free(&out); out_list_free(&list);
         return RET_IO;
@@ -4008,6 +4183,72 @@ static int cmd_delete(Archive *ar, Options *o)
     return 0;
 }
 
+static int cmd_join(Archive *ar, Options *o)
+{
+    char cur[MAX_PATH_LEN], full[MAX_PATH_LEN], *slash;
+    char dest[MAX_PATH_LEN];
+    Buf out;
+    u8 hdr[IMP_HEADER_SIZE];
+#ifdef _WIN32
+    GetCurrentDirectoryA(MAX_PATH_LEN, cur);
+    if (GetFullPathNameA(o->archive_path, MAX_PATH_LEN, full, NULL)) {
+        normalize_slashes(cur);
+        normalize_slashes(full);
+        slash = strrchr(full, '\\');
+        if (slash) *slash = 0;
+        if (stricmp_win(cur, full) == 0) {
+            fprintf(stderr, "Error #54: Destination (current) directory same as source directory.\n");
+            return 2;
+        }
+    }
+#endif
+    printf("Joining archive \"%s\"\n", o->archive_path);
+    if (!(ar->flags & HFLAG_MULTIVOL)) {
+        printf("\"%s\" is not a multiple-volume archive.\n", o->archive_path);
+        return 0;
+    }
+    strncpy(dest, base_name(o->archive_path), MAX_PATH_LEN - 1);
+    dest[MAX_PATH_LEN - 1] = 0;
+    if (!o->yes) {
+        FILE *tf = fopen(dest, "rb");
+        if (tf) {
+            char ans[64];
+            fclose(tf);
+            printf("File \"%s\" already exists. Overwrite (%s)? ",
+                   dest, "Yes/No/All/Rename");
+            fflush(stdout);
+            if (!fgets(ans, sizeof(ans), stdin) ||
+                (tolower((unsigned char)ans[0]) != 'y' &&
+                 tolower((unsigned char)ans[0]) != 'a'))
+                return 0;
+        }
+    }
+    memset(&out, 0, sizeof(out));
+    if (!buf_append(&out, ar->data, ar->size)) return RET_OUTOFMEMORY;
+    memcpy(hdr, out.data, IMP_HEADER_SIZE);
+    wr32(hdr + 4, ar->diroffset);
+    wr32(hdr + 12, ar->ecoffset);
+    wr32(hdr + 16, ar->cmoffset);
+    wr32(hdr + 20, ar->length);
+    wr32(hdr + 24, ar->csize);
+    wr16(hdr + 28, 0);
+    wr16(hdr + 30, 0);
+    wr16(hdr + 32, 0);
+    wr16(hdr + 34, 0);
+    wr16(hdr + 36, 0);
+    wr16(hdr + 38, 0);
+    wr16(hdr + 40, 0);
+    wr16(hdr + 40, crc16_buf(hdr, IMP_HEADER_SIZE));
+    memcpy(out.data, hdr, IMP_HEADER_SIZE);
+    if (!write_archive_file(dest, &out)) {
+        fprintf(stderr, "Cannot create \"%s\"\n", dest);
+        buf_free(&out);
+        return RET_IO;
+    }
+    buf_free(&out);
+    return 0;
+}
+
 static int cmd_rebuild(Archive *ar, Options *o)
 {
     OutList list;
@@ -4015,6 +4256,10 @@ static int cmd_rebuild(Archive *ar, Options *o)
     int r;
     memset(&list, 0, sizeof(list));
     printf("Rebuilding archive \"%s\"\n", o->archive_path);
+    if (ar->flags & HFLAG_MULTIVOL) {
+        fprintf(stderr, "Error #52: Rebuilding of multiple volume archives currently not supported.\n");
+        return 2;
+    }
     r = archive_to_outlist(ar, &list);
     if (r < 0) { out_list_free(&list); print_error_code(r, o->archive_path, ""); return 1; }
     if (!build_archive(&list, o, ar->has_archcomment ? ar->archcomment : NULL,
@@ -4022,7 +4267,7 @@ static int cmd_rebuild(Archive *ar, Options *o)
         out_list_free(&list);
         return RET_OUTOFMEMORY;
     }
-    if (!write_archive_file(o->archive_path, &out)) {
+    if (!write_archive_output(o->archive_path, &out, o)) {
         fprintf(stderr, "Cannot write \"%s\"\n", o->archive_path);
         buf_free(&out); out_list_free(&list);
         return RET_IO;
@@ -4085,6 +4330,10 @@ static int cmd_comment(Archive *ar, Options *o)
     int r;
     memset(&list, 0, sizeof(list));
     printf("Updating archive \"%s\"\n", o->archive_path);
+    if (ar->flags & HFLAG_MULTIVOL) {
+        fprintf(stderr, "Error #51: Modification of multiple volume archives currently not supported.\n");
+        return 2;
+    }
     if (ar->has_archcomment && ar->archcomment_len > 0) {
         memcpy(newcomment, ar->archcomment, ar->archcomment_len);
         newlen = ar->archcomment_len;
@@ -4140,7 +4389,7 @@ static int cmd_comment(Archive *ar, Options *o)
         out_list_free(&list);
         return RET_OUTOFMEMORY;
     }
-    if (!write_archive_file(o->archive_path, &out)) {
+    if (!write_archive_output(o->archive_path, &out, o)) {
         fprintf(stderr, "Cannot write \"%s\"\n", o->archive_path);
         buf_free(&out); out_list_free(&list);
         return RET_IO;
@@ -4510,6 +4759,10 @@ static int cmd_add(Archive *ar, Options *o, int archive_exists,
             fprintf(stderr, "Deciphering not supported in this version of IMP.\n");
             return RET_OPENERR;
         }
+        if (ar->flags & HFLAG_MULTIVOL) {
+            fprintf(stderr, "Error #51: Modification of multiple volume archives currently not supported.\n");
+            return 2;
+        }
         r = archive_to_outlist(ar, &list);
         if (r < 0) { out_list_free(&list); print_error_code(r, o->archive_path, ""); return 1; }
     }
@@ -4632,7 +4885,7 @@ static int cmd_add(Archive *ar, Options *o, int archive_exists,
         src_list_free(&srcs); out_list_free(&list);
         return RET_OUTOFMEMORY;
     }
-    if (!write_archive_file(o->archive_path, &out)) {
+    if (!write_archive_output(o->archive_path, &out, o)) {
         fprintf(stderr, "Cannot create \"%s\"\n", o->archive_path);
         buf_free(&out); src_list_free(&srcs); out_list_free(&list);
         return RET_IO;
@@ -5266,7 +5519,45 @@ static int parse_switches(int argc, char **argv, Options *o)
                 }
                 break;
             case 'v':
-                /* volume options: consume rest of token */
+                (void)origc;
+                if (*p == '-') {
+                    o->volume_mode = 0;
+                    p++;
+                    break;
+                }
+                if (*p == 0) {
+                    o->volume_mode = 1;
+                    break;
+                }
+                if (*p == 'p' || *p == 'P') {
+                    o->volume_prompt = 1;
+                    p++;
+                    if (*p == '-') { o->volume_prompt = 0; p++; }
+                    break;
+                }
+                if (*p == 's' || *p == 'S') {
+                    p++;
+                    if (isdigit((unsigned char)*p))
+                        o->volume_start = atoi(p) - 1;
+                    while (isdigit((unsigned char)*p)) p++;
+                    break;
+                }
+                if (isdigit((unsigned char)*p)) {
+                    u32 v = (u32)atol(p);
+                    while (isdigit((unsigned char)*p)) p++;
+                    if (v < 720u) {
+                        if (v == 360u) v = 362496u;
+                    } else if (v <= 720u) {
+                        v = 730112u;
+                    } else if (v >= 1200u) {
+                        if (v <= 1200u) v = 1213952u;
+                        else if (v == 1440u) v = 1457664u;
+                    }
+                    if (*p == 'k' || *p == 'K') { v <<= 10; p++; }
+                    if (v > 0x7FFFFFFFu) v = 0x7FFFFFFFu;
+                    o->volume_size = v;
+                    o->volume_mode = 1;
+                }
                 p += strlen(p);
                 break;
             case 'w':
@@ -5333,6 +5624,7 @@ int main(int argc, char **argv)
     o.date_to_set = 1;
     o.date_from = 0;
     o.date_from_set = 1;
+    o.volume_size = 0x7FFFFFFFu;
 
     /* banner first, as original */
     printf("IMP 1.12  High-Performance Archiver.  Copyright 1998-2000 Technelysium Pty Ltd.\n\n");
@@ -5376,6 +5668,14 @@ int main(int argc, char **argv)
             fprintf(stderr, "Error #3: Cannot use switch \"%s\" with command \"%s\"\n",
                     o.error_switch, command_switch_name(o.command, o.verbose));
         return 2;
+    }
+    if (o.volume_mode && o.volume_size < 10240u && !o.yes) {
+        char ans[64];
+        printf("Volume size is less than 10kb. Continue (y/n)? ");
+        fflush(stdout);
+        if (!fgets(ans, sizeof(ans), stdin) ||
+            tolower((unsigned char)ans[0]) != 'y')
+            return 0;
     }
 
     /* find archive argument: first non-switch, non-@, not command */
@@ -5463,9 +5763,20 @@ int main(int argc, char **argv)
 
     if (o.command == 3 || o.command == 4 || o.command == 5 ||
         o.command == 6 || o.command == 9 || o.command == 10 ||
-        o.command == 13) {
+        o.command == 11 || o.command == 13) {
         int r = parse_archive(&ar, o.archive_path, NULL, 0);
         if (r < 0) {
+            if (r == -201) {
+                fprintf(stderr, "This is a multi-volume archive. Please start with the last disk.\n");
+                free(file_args);
+                return 2;
+            }
+            if (r == -202) {
+                fprintf(stderr, "Error #10: Cannot open volume file for \"%s\" - File not found\n",
+                        o.archive_path);
+                free(file_args);
+                return 7;
+            }
             if (o.command == 6 && !o.recovery && !o.delete_after) {
                 int rr = try_repair_without_header(o.archive_path, &o);
                 if (rr >= 0) { free(file_args); return rr; }
@@ -5493,6 +5804,8 @@ int main(int argc, char **argv)
             ret = cmd_comment(&ar, &o);
         } else if (o.command == 6) {
             ret = cmd_recovery(&ar, &o);
+        } else if (o.command == 11) {
+            ret = cmd_join(&ar, &o);
         }
         if (have_ar) archive_free(&ar);
         free(file_args);

@@ -124,6 +124,7 @@ including:
 - Method 0 (store), method 1 (LZ77), method 2 (BWT), and method 3 (LZ77 with
   multimedia marker support)
 - Solid units, multiple blocks per unit, and multiple units per archive
+- Multi-volume archives (creation, listing, extraction, testing) and `j` join
 - E8 executable filter detection, encoding, and decoding
 - Archive and per-file comments
 - CRC verification and damaged-archive error handling
@@ -132,7 +133,6 @@ including:
 
 Limitations of this reconstruction:
 
-- Creating multi-volume archives and joining volumes are not implemented.
 - Blowfish/encrypted archives are recognized but cipher operations are not implemented.
 - Compression is performed with valid interoperable encoders (LZ77 fixed-Huffman
   and a simple BWT/MTF/Huffman encoder), so output is not guaranteed to be
